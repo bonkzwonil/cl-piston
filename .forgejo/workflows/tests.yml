@@ -1,0 +1,133 @@
+# The suites that need no human and no hardware.
+#
+# Three of the four Makefile test targets run here.  The fourth,
+# `make test-render`, needs the GPU and therefore only ever runs on a
+# workstation — so a green run below is a real result about the code and
+# *not* a statement that the renderer works on the hardware.  Read the
+# backend line the render job prints before reading its result.
+#
+# `make tone` is deliberately absent: it is the one target that makes a
+# noise, and it is for a human at a desk.  Everything else about the audio
+# path is checked here against files (concept.md §7.7).
+#
+# Needs a registered Actions runner whose container image has a package
+# manager and curl; `node:20-bookworm` does.  With no runner registered
+# this file is inert, which costs nothing.
+
+name: tests
+
+on:
+  push:
+    branches: [main, 'milestone/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push makes an older run irrelevant, except on main where the
+# result is a record rather than a check.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # The core and the audio path.  Neither needs a GPU, a graphics stack,
+  # a sound server or a sound card — §2.5 claims exactly that, and this
+  # job is what keeps the claim true rather than aspirational.
+  core:
+    runs-on: docker
+    container:
+      image: node:20-bookworm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SBCL
+        run: apt-get update && apt-get install -y sbcl curl
+
+      # Keyed by a version we bump by hand rather than by date, so a cache
+      # hit means the same library versions and not merely a recent
+      # download.
+      - name: Cache Quicklisp
+        id: ql-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/quicklisp
+          key: quicklisp-linux-v1
+
+      - name: Install Quicklisp
+        if: steps.ql-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+          sbcl --non-interactive \
+            --load /tmp/quicklisp.lisp \
+            --eval '(quicklisp-quickstart:install)' \
+            --eval '(ql-util:without-prompting (ql:add-to-init-file))'
+
+      - name: Core suite
+        run: make test
+
+      # Loads cl-piston/audio with no libpulse and no libasound anywhere in
+      # the image, which is a test in itself: the foreign declarations must
+      # resolve at *call* time, and nothing may call them unless the
+      # library actually loaded (§7.5).
+      - name: Audio suite
+        run: make test-audio
+
+  # The renderer against Mesa's software rasteriser, which is a real GL 4.5
+  # core implementation.  No GPU is involved and nothing is skipped.
+  render:
+    runs-on: docker
+    container:
+      image: node:20-bookworm
+    steps:
+      - uses: actions/checkout@v4
+
+      # libegl-mesa0 and libgl1-mesa-dri are the two that actually matter:
+      # libegl1 is only the loader, and without the Mesa driver behind it
+      # eglGetDisplay succeeds and every later call quietly does nothing.
+      - name: Install SBCL and Mesa
+        run: |
+          apt-get update
+          apt-get install -y sbcl curl \
+            libegl1 libegl-mesa0 libgl1 libglx-mesa0 libgl1-mesa-dri \
+            libgbm1 mesa-utils
+
+      - name: Cache Quicklisp
+        id: ql-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/quicklisp
+          key: quicklisp-linux-v1
+
+      - name: Install Quicklisp
+        if: steps.ql-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+          sbcl --non-interactive \
+            --load /tmp/quicklisp.lisp \
+            --eval '(quicklisp-quickstart:install)' \
+            --eval '(ql-util:without-prompting (ql:add-to-init-file))'
+
+      # Report the software stack before running against it, so the log
+      # says which GL made the claim.
+      - name: Report the GL stack
+        run: |
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+            eglinfo -B 2>/dev/null | head -20 || true
+
+      # test-render-ci sets CL_PISTON_REQUIRE_GL, which turns "no GL
+      # context" from a skip into a failure.  That is the whole point of
+      # having a separate CI target: a container missing its EGL driver
+      # would otherwise pass this job having rendered nothing at all.
+      - name: Renderer suite (software rasteriser)
+        run: make test-render-ci
+
+      # The frames the suite drew, kept when it fails.  This is a graphics
+      # project: the first question about a failed render test is what it
+      # looked like, and a log cannot answer it.
+      - name: Keep the frames
+        if: failure()
+        uses: actions/upload-artifact@v3
+        with:
+          name: render-failure-frames
+          path: out/tests/
+          if-no-files-found: ignore

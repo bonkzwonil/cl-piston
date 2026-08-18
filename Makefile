@@ -66,9 +66,26 @@ test-render-mesa:
 	  --eval '(ql:quickload :cl-piston/render-test :silent t)' \
 	  --eval '(uiop:quit (if (fiveam:run! (quote cl-piston/render-test::render)) 0 1))'
 
-## test-render-ci — alias for the software run.  CI has no GPU, and a
-## suite that silently skips its GL tests is worse than one that is slow.
-test-render-ci: test-render-mesa
+## test-render-ci — the software path *inside a container*, where Mesa is
+## installed by the image's package manager and there is no guix at all.
+## Deliberately not an alias for test-render-mesa: that target wraps itself
+## in `guix shell`, which does not exist on a CI runner, so the alias would
+## fail before it ever reached a shader.
+##
+## CL_PISTON_REQUIRE_GL turns "no GL context" from a skip into a failure.
+## Without it a container missing its Mesa EGL driver produces a green run
+## that verified no rendering whatsoever — and a suite that silently skips
+## its GL tests is worse than one that is slow.
+##
+## EGL_PLATFORM=surfaceless is what lets eglGetDisplay succeed with no
+## display server of any kind; GALLIUM_DRIVER pins llvmpipe so the result
+## does not depend on what else the image happens to ship.
+test-render-ci:
+	env LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless \
+	    GALLIUM_DRIVER=llvmpipe CL_PISTON_REQUIRE_GL=1 \
+	  $(SBCL) --non-interactive \
+	  --eval '(ql:quickload :cl-piston/render-test :silent t)' \
+	  --eval '(uiop:quit (if (fiveam:run! (quote cl-piston/render-test::render)) 0 1))'
 
 ## test-render-bare — no wrapper at all: whatever GL the host happens to
 ## have.  GL tests SKIP if it has none, so a green run here proves only

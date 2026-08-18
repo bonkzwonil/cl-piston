@@ -142,6 +142,17 @@ already *past* half stroke, and by a margin that is a function of r/l."
 (defvar *gl-checked* nil)
 (defvar *gl-available* nil)
 
+(defun gl-required-p ()
+  "True when the environment says a missing GL context is a *failure*.
+
+Set by `make test-render-ci`.  Skipping is the graceful answer on a
+developer machine with no driver installed, and exactly the wrong one in
+CI: a container whose Mesa EGL driver is missing would otherwise produce
+a green run that verified no rendering at all — which is a worse outcome
+than a red one, because nobody looks twice at green."
+  (let ((v (uiop:getenv "CL_PISTON_REQUIRE_GL")))
+    (and v (string/= v "") (string/= v "0"))))
+
 (defun gl-available-p ()
   "True if a headless 4.5 core context can be created *and* has a version
 string.  The second half is the libGL trap (§5.8): a context that answers
@@ -162,10 +173,18 @@ without erroring."
               nil))))
   *gl-available*)
 
+(defun no-gl (&optional (what "this test"))
+  "What to do when there is no context: fail under CI, skip otherwise."
+  (if (gl-required-p)
+      (fail "CL_PISTON_REQUIRE_GL is set but no GL context is available, so ~
+             ~a could not run.  In a container this usually means the Mesa ~
+             EGL driver is missing — libegl-mesa0 and libgl1-mesa-dri." what)
+      (skip "no GL context available")))
+
 (defmacro with-gl-or-skip ((var &rest options) &body body)
   `(if (gl-available-p)
        (pist:with-headless-gl (,var ,@options) ,@body)
-       (skip "no GL context available")))
+       (no-gl)))
 
 (test gl-context-reports-a-version
   "The libGL trap's direct guard.  A NIL version means GL resolved
@@ -264,4 +283,4 @@ decorative rather than driven."
         (multiple-value-bind (w h) (decode-png-header path)
           (is (= 240 w))
           (is (= 300 h))))
-      (skip "no GL context available")))
+      (no-gl "the `make smoke` path")))

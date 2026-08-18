@@ -80,6 +80,25 @@ On Guix the GPU targets wrap themselves in `guix shell nvda@580 --`, because
 nothing else puts the driver on the loader path. Audio needs no wrapper here:
 `libpulse-simple.so.0` is in the system profile.
 
+### Continuous integration
+
+`.forgejo/workflows/tests.yml` runs the core suite, the audio suite and the
+renderer in software on every push to `main` or a `milestone/**` branch. It
+needs no GPU, no sound card and no sound server — which is precisely the claim
+those two suites make, so the CI run is what keeps it true rather than
+aspirational.
+
+`make test-render-ci` is a separate target rather than an alias for
+`make test-render-mesa`, because the latter wraps itself in `guix shell` and
+there is no guix inside a CI container. It also sets `CL_PISTON_REQUIRE_GL`,
+which turns "no GL context" from a skip into a failure: a container whose Mesa
+EGL driver is missing would otherwise pass having rendered nothing at all, and
+nobody looks twice at green.
+
+`make test-render` — the GPU path — only ever runs on a workstation. A green
+CI run is therefore a real result about the code and *not* a statement that
+the renderer works on the hardware.
+
 **If a render comes back black**, the cause is almost certainly two OpenGL
 implementations in one process — see `src/render/preload.lisp`, which exists
 to prevent it, and check `(gl:get-string :version)` first. Nothing errors when

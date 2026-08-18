@@ -750,6 +750,13 @@ The software path (`guix shell mesa -- env LIBGL_ALWAYS_SOFTWARE=1`) gives a
 real GL 4.5 core context on llvmpipe, so the render suite runs in full in CI
 rather than skipping. It is slow and that does not matter.
 
+Inside a CI container there is no guix, so `make test-render-ci` is its own
+target rather than an alias for the guix-wrapped one, and it relies on the
+image's own Mesa. It also sets `CL_PISTON_REQUIRE_GL`, which turns a missing
+context from a **skip** into a **failure** — because the alternative is a
+container with no EGL driver passing the render job having drawn nothing, and
+a green result nobody looks at twice is worse than a red one.
+
 ---
 
 ## 6. The exhaust plume — a real fluid, not a particle trick
