@@ -1,0 +1,87 @@
+;;;; cl-piston.asd
+;;;;
+;;;; Six systems, and the split is docs/concept.md §4.1's: the numeric
+;;;; core has no dependencies at all, so the engine can be built and
+;;;; tested on a machine with no GPU, no graphics stack and no sound
+;;;; server.  Only cl-piston/render knows that OpenGL exists, and only
+;;;; cl-piston/audio knows that PulseAudio does.
+
+(defsystem "cl-piston"
+  :description "A two-stroke piston engine, simulated — numeric core."
+  :author "Mathias Menzel-Nielsen"
+  :version "0.1.0"                      ; milestone M0 — the stack stands up
+  :depends-on ()                        ; the core stays dependency-free
+  :serial t
+  :pathname "src"
+  :components
+  ((:file "package")
+   (:file "util")
+   ;; The vector maths is core rather than render, because the geometry
+   ;; the *engine* owns — where a port window is, where the crankpin is —
+   ;; is expressed in it long before anything is drawn (§4.2).
+   (:file "math/vec")
+   (:file "math/mat"))
+  :in-order-to ((test-op (test-op "cl-piston/test"))))
+
+(defsystem "cl-piston/render"
+  :description "Headless GL 4.5 via EGL, offscreen targets, PNG capture."
+  ;; cl-piston-gl-preload lives in its own .asd and is pulled in here, not
+  ;; in :depends-on, because it must load *before* cl-opengl — see
+  ;; src/render/preload.lisp.
+  :defsystem-depends-on ("cl-piston-gl-preload")
+  :depends-on ("cl-piston" "cffi" "cl-opengl")
+  :serial t
+  :pathname "src/render"
+  :components ((:file "png")
+               (:file "egl")
+               (:file "offscreen")
+               ;; The M0 acceptance frame.  Deleted at M2, when
+               ;; render/mesh.lisp builds the engine for real.
+               (:file "smoke"))
+  :in-order-to ((test-op (test-op "cl-piston/render-test"))))
+
+(defsystem "cl-piston/audio"
+  :description "WAV capture, and playback through PulseAudio or ALSA (§7.5)."
+  ;; Its own system for the same reason /render is: a headless run must be
+  ;; able to produce and check sound with no server anywhere, and the core
+  ;; must not acquire a foreign dependency for the sake of it.
+  :depends-on ("cl-piston" "cffi")
+  :serial t
+  :pathname "src/audio"
+  :components ((:file "wav")
+               (:file "backend")
+               ;; The M0 acceptance sound.  Deleted at M5, when
+               ;; audio/source.lisp radiates from real port flow.
+               (:file "tone"))
+  :in-order-to ((test-op (test-op "cl-piston/audio-test"))))
+
+(defsystem "cl-piston/test"
+  :description "Test suite for the cl-piston core.  No GPU, no sound card."
+  :depends-on ("cl-piston" "fiveam")
+  :serial t
+  :pathname "tests"
+  :components ((:file "suite")
+               (:file "math"))
+  :perform (test-op (o c)
+             (symbol-call :fiveam :run!
+                          (find-symbol (string :cl-piston) :cl-piston/test))))
+
+(defsystem "cl-piston/render-test"
+  :description "Renderer tests.  GL tests skip when no context is available."
+  :depends-on ("cl-piston/render" "fiveam")
+  :serial t
+  :pathname "tests"
+  :components ((:file "render"))
+  :perform (test-op (o c)
+             (symbol-call :fiveam :run!
+                          (find-symbol (string :render) :cl-piston/render-test))))
+
+(defsystem "cl-piston/audio-test"
+  :description "Audio tests: WAV round-trip and spectra.  No sound card."
+  :depends-on ("cl-piston/audio" "fiveam")
+  :serial t
+  :pathname "tests"
+  :components ((:file "audio"))
+  :perform (test-op (o c)
+             (symbol-call :fiveam :run!
+                          (find-symbol (string :audio) :cl-piston/audio-test))))

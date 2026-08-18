@@ -1081,13 +1081,48 @@ Shaped like antsim's: each ends in something verifiable, and the risky spikes
 come early. `main` holds the stable line, each milestone is developed on
 `milestone/mN` and merges when its acceptance criteria pass.
 
-**M0 — the stack stands up.** Six systems, package, the preload, EGL context,
-PNG writer, WAV writer, FiveAM wired, Makefile with the guix targets, and
-`math/vec` + `math/mat` with their identity tests. A headless context comes up
-and writes a non-black PNG; a synthesised tone comes out of PulseAudio and
-also lands in a WAV. *Proves the whole toolchain — graphics and audio —
-before any design is committed to it.* Since several files arrive from antsim,
-this is mostly a careful copy.
+**M0 — the stack stands up. ✅ done.** Six systems, package, the preload, EGL
+context, PNG writer, WAV writer, FiveAM wired, Makefile with the guix targets,
+and `math/vec` + `math/mat` with their identity tests. A headless context comes
+up and writes a non-black PNG; a synthesised tone comes out of PulseAudio and
+also lands in a WAV. *Proves the whole toolchain — graphics and audio — before
+any design is committed to it.* Since several files arrive from antsim, this is
+mostly a careful copy.
+
+Verified: core suite 2073 checks green with no GPU and no sound card; audio
+suite 37 checks green with no sound card opened; render suite 1109 checks green
+on **both** backends — GL 4.5.0 NVIDIA 580.159.04 / RTX 3070, and GL 4.5 core
+Mesa 26.0.2 llvmpipe in software — drawing a real GLSL 450 frame into a
+multisampled FBO and encoding it, with nothing skipped on either. `make smoke`
+writes `out/m0-smoke.png`; `make tone` measures 439.9 Hz against the 440.0 it
+asked for and plays it through PulseAudio.
+
+Three things came out of building it rather than planning it.
+
+The **audio backend has to record what succeeded, not what loaded.** libpulse
+can be present, load cleanly and still have no server behind it, in which case
+ALSA is what actually holds the handle — and the first draft inferred the
+backend from which library had been loaded, which would have meant writing to
+an ALSA handle through `pa_simple_write`. That is a segfault in a foreign call,
+found by reading rather than by running, and it is the kind of bug that only
+appears on a machine configured differently from the one it was written on.
+
+**Measuring a frequency needs more than a DFT.** At 48 kHz over 4096 samples
+the bin spacing is 11.7 Hz, which is too coarse to tell a correct answer from a
+nearly-correct one — and an unwindowed frame leaks a tone that is not exactly
+on a bin across the whole spectrum, so the peak is not where the tone is. The
+analysis therefore has a Hann window and a parabolic fit across the peak. That
+machinery is not M0's convenience; it is what §7.7's later assertions need in
+order to mean anything, and it was cheaper to discover it now than at M5.
+
+And the smoke frame is drawn from a piston position **the model computed**,
+through §3.2's closed form, rather than from an angle typed into the shader.
+That was going to be a comment about §2.1 and became a test instead: two crank
+angles must produce two different pictures, or the uniform is not arriving and
+the frame is decorative. The crank-slider it uses also picked up the invariant
+test that will follow it into `engine/geom.lisp` at M1 — the distance from
+crankpin to piston pin is the conrod length at every angle, which is what says
+the closed form is a crank-slider at all.
 
 **M1 — kinematics and dynamics, no combustion.** `engine/params`,
 `engine/geom`, the port area tables, and the §3.9 equation of motion with gas
