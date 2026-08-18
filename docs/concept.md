@@ -1,0 +1,1290 @@
+# cl-piston — a two-stroke engine you can start by hand
+
+Design document — v1, August 2026
+
+---
+
+## 1. What this is, and what it is not
+
+A single-cylinder two-stroke petrol engine, simulated honestly enough that
+it has to be *started*, and drawn well enough that watching it is the point.
+
+You see it in section. The crank turns, the piston runs, the charge moves —
+visibly — from carburettor to crankcase to transfer ports to cylinder, burns,
+and leaves through the exhaust. Some of it leaves through the exhaust
+*without burning*, because that is what a two-stroke does, and being able to
+watch that happen is worth more than a paragraph explaining it.
+
+You hear it, and what you hear is computed. The bark is the pressure at the
+open end of the exhaust pipe, the rattle is the piston crossing its clearance
+at TDC, and neither is a recording (§7). You see what leaves the pipe, too:
+the plume is a solved velocity field, it pulses once per revolution because
+the port opens once per revolution, and it goes blue when the engine is
+running badly (§6).
+
+It does not run because a timer says so. It runs because you spun it fast
+enough, with enough mixture, for a cycle to make more work than the next one
+costs. Drag the piston. Open the throttle. If you were too gentle it turns
+over twice and dies.
+
+**What it is not.** Not an engine design tool: nobody should port a real
+cylinder from this. Not CFD — there is no three-dimensional flow solver here
+and §5.4 is explicit about the picture being a plausible story told over a
+zero-dimensional model. Not a general IC-engine framework; it is one engine,
+built well.
+
+### 1.1 The subject, and why this one
+
+A **~50 cm³ air-cooled, piston-ported, loop-scavenged single** — the scooter,
+chainsaw and moped engine.
+
+Chosen for one reason above all others: **the piston is the valve.** There is
+no camshaft, no valve train, no hidden state. Every port opens and closes
+because a piece of metal you can see moved past a hole you can see. The whole
+gas-exchange story — the part of engine operation that is normally invisible
+and taught with diagrams — is *geometry in the picture*.
+
+That is also what makes the simulation honest cheaply. Port timing is not a
+table the animation reads. It is where the crown is relative to the port
+window, computed once from bore, stroke and port heights, and used by both
+the mesh builder and the flow solver (§2.1).
+
+The second reason: a two-stroke fires every revolution and has a violently
+uneven torque curve within one turn, so the flywheel *visibly* earns its
+keep, and the within-cycle speed fluctuation is something you can watch
+rather than a number in a table.
+
+---
+
+## 2. Design principles
+
+### 2.1 The picture is generated from the model
+
+One parameter block (§3.1) holds the engine. The mesh builder reads it to cut
+the ports; the flow solver reads it to know when they open. There is no
+second copy of the geometry, and therefore no way for the animation and the
+physics to drift apart.
+
+This is carried over from antsim, whose ant mesh is generated from the same
+skeleton tables the vertex shader articulates, "so that the drawing and the
+articulation cannot drift apart." It is the single most valuable structural
+idea in that project and it applies here more strongly, because here the
+geometry *is* the valve timing.
+
+### 2.2 Every calibrated number names its source
+
+Each fitted or chosen constant is a `defparameter` whose docstring names the
+correlation, measurement or published table it came from. A number nobody can
+trace is a number nobody can correct. §12 is the bibliography those docstrings
+point into, and it is explicit about which numbers are still unchecked.
+
+### 2.3 Headless is the test path
+
+Every frame is capturable to PNG with no window and no window server, through
+EGL. That is what makes a renderer testable at all, and what lets a
+regression be *looked at* rather than described. The live window is the
+second consumer of the same draw call, never a fork of it.
+
+### 2.4 Determinism
+
+The integrator advances in fixed **crank-angle** steps. Same initial state,
+same control inputs, same run — bit-for-bit. The window's wall clock scales
+how much crank angle passes per frame; it never changes what the engine does.
+
+### 2.5 The core knows nothing about graphics
+
+`cl-piston` — geometry, thermodynamics, dynamics — has no dependencies at
+all. It builds, runs and is tested on a machine with no GPU and no graphics
+stack. Only `cl-piston/render` knows that OpenGL exists. This is antsim's
+§4.1 split and it is worth having for the same reasons: the physics can be
+tested in CI, and a rendering bug can never be a physics bug in disguise.
+
+### 2.6 Slow motion is a first-class mode
+
+At 7000 rpm a cycle is 8.6 ms. Everything interesting — blowdown, the
+transfer streams meeting, the flame kernel, short-circuit loss — happens
+inside it. The clock therefore runs *down* as readily as up: 0.001× is a
+normal working speed, and the shipped default view of combustion is slower
+than real time, not faster.
+
+### 2.7 Nothing is sampled, nothing is faked
+
+There is no recorded engine note in this project and no hand-authored smoke
+curve. The sound is radiated from pressures the model computed (§7); the
+plume is a fluid solver fed by the exhaust port's actual mass flow (§6); the
+flame is the heat release curve (§5.5). Where a shortcut is taken it is named
+as one — §5.4 is the single place the picture claims more than the model
+knows, and it says so in its own heading.
+
+The test is simple: if a subsystem would still produce something plausible
+with the engine model disconnected, it is a gimmick and does not belong.
+
+---
+
+## 3. The engine model
+
+### 3.1 Geometry, and the scale it sets
+
+One block, from which everything else derives. The values below are a
+plausible 50 cm³ air-cooled piston-port single of the moped/scooter class;
+§12 records which of them are chosen and which still need pinning to a
+source.
+
+| | | |
+|---|---|---|
+| Bore | `B` | 40.0 mm |
+| Stroke | `S` | 39.2 mm |
+| Swept volume | `V_s` | 49.26 cm³ (derived) |
+| Piston area | `A_p` | 1256.6 mm² (derived) |
+| Crank radius | `r = S/2` | 19.6 mm |
+| Conrod centres | `l` | 80.0 mm |
+| Rod ratio | `λ = r/l` | 0.245 |
+| Clearance volume | `V_c` | 4.59 cm³ |
+| Trapped compression ratio | `CR_t` | 7.5 : 1 |
+| Geometric compression ratio | `CR_g` | 11.7 : 1 (derived) |
+| Crankcase volume at BDC | `V_cc` | 123 cm³ |
+| Crankcase compression ratio | `CCR` | 1.40 |
+| Reciprocating mass | `m_rec` | 120 g |
+| Crank + flywheel inertia | `J₀` | 5.0 × 10⁻³ kg·m² |
+
+**Two compression ratios, and only one of them is the engine's.** The
+geometric ratio is computed over the full stroke and is the number stamped on
+the box. The **trapped** ratio is computed from where the exhaust port closes,
+because until that moment the cylinder is still open to atmosphere and
+nothing is being compressed. It is the trapped ratio that sets peak pressure,
+knock margin and thermal efficiency, and a two-stroke's two numbers differ by
+a factor of about 1.6. Both are derived from geometry here; neither is
+entered by hand, so they cannot disagree.
+
+**Port timing.** All angles from TDC, positive after.
+
+| Port | Opens | Closes | Duration |
+|---|---|---|---|
+| Exhaust | 95° | 265° | 170° |
+| Transfer (×2 + boost) | 120° | 240° | 120° |
+| Inlet (skirt-controlled) | 290° (= 70° BTDC) | 70° | 140° |
+
+Two consequences fall straight out of the table and they are the two central
+facts about this engine:
+
+**Everything is symmetric about BDC** (or about TDC, for the inlet). The
+piston uncovers a port on the way down and covers it again at the same height
+on the way up, so opening and closing angles are mirror images and *cannot be
+chosen independently*. A four-stroke picks its valve events freely; a
+piston-ported two-stroke does not get to. This is why it needs a reed or a
+rotary valve to have asymmetric induction, and why the tuned exhaust pipe of
+M9 exists at all — the pipe is how you recover the charge that symmetric
+timing throws away.
+
+**Blowdown is 25°.** The exhaust opens 25° before the transfers do, and that
+window is the whole margin the engine has to drop cylinder pressure below
+crankcase pressure before the fresh charge is asked to enter. Too short and
+the transfers blow backwards; too long and the useful expansion is thrown
+away. It is a number worth putting on the HUD.
+
+### 3.2 Kinematics — the crank-slider
+
+Distance from crank axis to piston pin, θ measured from TDC:
+
+```
+x(θ) = r·cos θ + √(l² − r²·sin² θ)
+```
+
+Piston descent from TDC, which is what the ports care about:
+
+```
+s(θ) = x(0) − x(θ) = r(1 − cos θ) + l(1 − √(1 − λ²sin² θ))
+```
+
+Rod obliquity, the angle the conrod makes with the cylinder axis:
+
+```
+sin φ = λ · sin θ
+```
+
+Velocity and acceleration come from `dx/dθ` and `d²x/dθ²` in closed form, and
+the test suite checks them against a numeric derivative of `x(θ)` at a few
+hundred angles. That test is cheap and it is the one that catches a sign
+error in the obliquity term, which is otherwise invisible until forces come
+out wrong at M7.
+
+Cylinder and crankcase volumes:
+
+```
+V_cyl(θ)  = V_c  + A_p · s(θ)
+V_case(θ) = V_cc + A_p · (S − s(θ))
+```
+
+The second one is the part people forget the two-stroke has: the underside of
+the same piston is a pump, and the two volumes are exactly out of phase. The
+engine breathes with the same part it works with.
+
+### 3.3 Port timing is not a schedule, it is an area
+
+A port does not snap open. The crown crosses the top edge of the window and
+from there the open area grows as the piston descends, bounded by the window
+shape.
+
+```
+A_port(θ) = w(h) integrated over the uncovered height h = s(θ) − h_top
+```
+
+For a rectangular window with corner radii this is a smooth curve with a
+short soft start; for the two transfers it is two of them, and for the boost
+port a third with its own edge height. `A_port(θ)` is tabulated once at
+startup over the crank-angle grid, because it depends on nothing that
+changes, and the flow solver of §3.7 just indexes it.
+
+This matters more than it sounds. With a step-function port the blowdown
+pulse is a discontinuity, the integrator has to be babied through it, and the
+picture shows gas appearing rather than starting to move. With an area curve
+the whole thing is continuous and both problems go away.
+
+### 3.4 Thermodynamics — filling and emptying
+
+Cylinder and crankcase are each one **zero-dimensional open control volume**:
+uniform pressure, uniform temperature, ideal gas, but *not* uniform
+composition across the two volumes and not a fixed gas constant. Each volume
+carries three masses — fresh charge, burned products, and (for the cylinder)
+the fuel still unburned — from which `R` and `c_v` are mixed each step.
+
+State per volume: `(m_fresh, m_burned, T)`. Pressure follows from
+`p = mRT/V`. The first law for an open system, per crank angle:
+
+```
+d(m·u)/dθ = −p·(dV/dθ) + dQ_comb/dθ − dQ_wall/dθ + Σ_i (ṁ_i·h_i)/ω
+dm/dθ     = Σ_i ṁ_i / ω
+```
+
+where `i` runs over the ports connected at this angle, `h_i` is the enthalpy
+of whichever side is upstream, and `ω` converts the flow solver's per-second
+rates into per-degree ones.
+
+Solving for temperature and integrating `(m_fresh, m_burned, T)` for both
+volumes, plus `(θ, ω)` for the crank, gives a state vector of ten numbers.
+That is the entire simulation state, and it is small enough to log every step
+of a cycle into a ring buffer for the instruments of §5.7 without thinking
+about it.
+
+**Integration.** Fixed step in crank angle, 0.25 °CA nominal, 0.1 °CA through
+combustion. Classical RK4. The choice of crank angle rather than time is what
+makes this stable at any speed: the stiff part of the problem is the pressure
+rise near TDC, which is stiff *in crank angle* and stays exactly as stiff at
+1000 rpm as at 8000, so a step chosen once is right everywhere.
+
+### 3.5 Combustion — the Wiebe function, and why the throttle feels like one
+
+Heat release as a burned mass fraction:
+
+```
+x_b(θ) = 1 − exp( −a · ((θ − θ_ign)/Δθ_b)^(m+1) )
+dQ_comb/dθ = m_fuel,trapped · LHV · dx_b/dθ
+```
+
+with `a = 5` (99.3 % burned at the end of the window) and `m = 2`, the
+standard values for a spark-ignition engine.
+
+The burn **duration** is not a constant. It scales with the residual fraction
+in the trapped charge and with the trapped mass:
+
+```
+Δθ_b = Δθ_0 · (1 + k_r · f_res) · (m_ref/m_trapped)^n
+```
+
+This is the single modelling choice that makes the throttle behave like a
+throttle. At small openings a two-stroke traps very little fresh charge and a
+great deal of its own exhaust — residual fractions of 40 % and more are
+normal — so the burn is slow, late and weak, the engine idles roughly and
+four-strokes (misfires on alternate cycles) exactly as a real one does. Open
+it up and the residual falls, the burn shortens, and the torque arrives. With
+a fixed burn duration none of that happens and the throttle is a volume knob.
+
+Ignition timing `θ_ign` is a control, 10–30° BTDC, and getting it wrong in
+either direction is meant to be possible.
+
+### 3.6 Heat transfer — Woschni
+
+```
+h_c = 3.26 · B^(−0.2) · p^(0.8) · T^(−0.55) · w^(0.8)     [W/m²K]
+w   = C₁·S̄_p + C₂·(V_s·T_r)/(p_r·V_r)·(p − p_motored)
+```
+
+with `C₁ = 6.18` during gas exchange and `2.28` during compression and
+expansion, `p` in kPa, `T` in K, `B` in m. Wall temperature fixed per surface
+— piston crown hotter than the liner, liner hotter than the head, because
+this is an air-cooled engine and that ordering is what makes the exhaust
+temperature come out plausible.
+
+It is here rather than in a "refinements later" list because without it the
+expansion line is wrong by a wide margin, and the expansion line is half the
+area of the p–V loop the instruments draw.
+
+### 3.7 Flow through the ports — one function, no special cases
+
+Compressible flow through a restriction of area `A` and discharge coefficient
+`C_d`, from stagnation state `(p₀, T₀)` to back pressure `p`:
+
+```
+subcritical, p/p₀ > (2/(γ+1))^(γ/(γ−1)):
+  ṁ = C_d·A·p₀/√(R·T₀) · √(2γ/(γ−1)) · √( (p/p₀)^(2/γ) − (p/p₀)^((γ+1)/γ) )
+
+choked, p/p₀ ≤ 0.528 (γ = 1.4):
+  ṁ = C_d·A·p₀/√(R·T₀) · √γ · (2/(γ+1))^((γ+1)/(2(γ−1)))
+```
+
+**Upstream is whichever side has the higher pressure.** That one line is what
+makes this a single function instead of six. Blowdown out of the exhaust,
+transfer up from the crankcase, crankcase blow-back out through the inlet
+when the case is pressurised and the throttle is shut, exhaust gas sucked
+*back* into the cylinder when the pipe pulse arrives at M9 — all of it is the
+same equation with the arguments swapped, and none of it needs a state
+machine deciding which regime the engine is in.
+
+`C_d` per port, 0.6–0.85, fitted; the inlet's is additionally multiplied by
+the **throttle**, which is where the slider of §8 enters the physics and the
+only place it does.
+
+### 3.8 Scavenging — the two-stroke's whole problem in three numbers
+
+Fresh charge enters the cylinder while the exhaust port is still open. Some
+of it pushes the burned gas out, some of it mixes with it, and some of it
+goes straight out of the exhaust having done nothing at all. That is the
+central compromise of the engine type and the three numbers that describe it
+are:
+
+| | | |
+|---|---|---|
+| **Delivery ratio** | `DR` | charge delivered ÷ reference mass (`V_s`× ambient density) — how much you pushed in |
+| **Trapping efficiency** | `TE` | charge trapped ÷ charge delivered — how much of it stayed |
+| **Scavenging efficiency** | `SE` | trapped fresh ÷ total trapped mass — how clean what stayed is |
+
+with charging efficiency `CE = DR · TE` closing the set.
+
+The model is **Benson–Brandham**: a perfect-displacement phase in which
+incoming charge pushes burned gas ahead of it without mixing, up to a
+scavenge ratio `Λ_pd`, followed by perfect mixing thereafter; plus a
+short-circuit fraction `σ` of the incoming flow that bypasses the cylinder
+contents entirely and leaves through the exhaust. `Λ_pd` and `σ` are the two
+fitted parameters and they are what "loop-scavenged, Schnürle ports" means
+numerically.
+
+It is the right model here for a reason beyond fidelity: the three phases it
+distinguishes — displacement, mixing, short-circuit — are exactly the three
+things the volume rendering of §5.4 has to *show*. A model that lumped them
+would leave the picture with nothing to draw.
+
+### 3.9 Dynamics — angle-dependent inertia, and why the flywheel earns its keep
+
+The reciprocating mass moves at a speed that depends on crank angle, so the
+kinetic energy of the mechanism is
+
+```
+E = ½·J₀·ω² + ½·m_rec·(dx/dθ)²·ω² = ½·J(θ)·ω²
+J(θ) = J₀ + m_rec·(dx/dθ)²
+```
+
+and the honest equation of motion is therefore
+
+```
+J(θ)·ω̇ + ½·(dJ/dθ)·ω² = τ_gas(θ) − τ_load − τ_fric(ω)
+```
+
+The second term on the left is not decoration. It is the torque the engine
+spends accelerating and decelerating its own piston twice per revolution, and
+it is why a single-cylinder engine shakes.
+
+Gas torque, from the net axial force on the piston through the rod:
+
+```
+F      = (p_cyl − p_case)·A_p          ← both faces, this is a two-stroke
+τ_gas  = F · r · sin(θ + φ) / cos φ
+```
+
+`p_case` appears because the underside of this piston is not open to
+atmosphere but to the crankcase pump, which is at 1.4 bar when it is being
+compressed. Leaving it out is a small error most of the time and a large one
+during transfer.
+
+Friction `τ_fric(ω) = τ_0 + c₁ω + c₂ω²` — breakaway, viscous, windage. `τ_0`
+is what a soft kick fails to overcome in §3.11.
+
+### 3.10 The forces worth drawing
+
+Everything in §3.9 exists as a vector before it is collapsed into a torque,
+and the vectors are more instructive than the number:
+
+- **Gas force**, down the cylinder axis, spiking near TDC.
+- **Reciprocating inertia force** `−m_rec·a_piston`, which *opposes* the gas
+  force near TDC and at high rpm largely cancels it — the reason peak bearing
+  load is not simply peak cylinder pressure.
+- **Rod force** `F/cos φ`, along the conrod.
+- **Side thrust** `F·tan φ`, pressing the piston into the liner. It swaps
+  sides as the rod crosses the axis at TDC, and that swap is piston slap.
+  Drawing it is the clearest possible explanation of why a piston has a
+  thrust face and why cylinders wear oval.
+- **Tangential force at the crank pin**, `F·sin(θ+φ)/cos φ`, which is the one
+  that becomes torque, and whose sign flips four times a revolution.
+
+### 3.11 Starting, idling, stalling — the loop the whole thing hangs on
+
+The interaction of §8 is only interesting because these three states are all
+reachable and none of them is scripted.
+
+**Starting** requires the crank to be turning fast enough, when the mixture
+first fires, that the cycle produces more work than the following compression
+stroke costs before the flywheel runs out of energy. Kick it hard with the
+throttle shut: the case fills poorly, the burn is slow and weak, it fires
+once and stops. Kick it hard with the throttle cracked: it catches. Kick it
+gently: `τ_0` wins during the first compression and it never reaches ignition
+speed at all.
+
+**Idling** is a genuine equilibrium — a small throttle opening at which the
+work of one cycle exactly covers friction — and it is an unstable-ish one,
+which is why real two-strokes idle badly and this one should too.
+
+**Stalling** under load, when `τ_load` exceeds what the current charge can
+make, follows without any extra code.
+
+None of these are modes. They are what the same six equations do at
+different points, and if the model is right they are free.
+
+### 3.12 The acceptance list — what must be true without a picture
+
+Numeric, checkable headless, and banded rather than pointwise, because a
+model of this class should be asked for the right order of magnitude and the
+right *shape*, not for three significant figures.
+
+**Structural** — must hold exactly, and hold at every step:
+
+- Mass closes: Σ mass in both volumes plus what left through the ports equals
+  what entered, to round-off.
+- A motored cycle (ignition off, no friction, no heat transfer) returns to its
+  starting state and its p–V loop encloses zero net work.
+- `s(θ)` from the closed form matches a numeric integration of `ds/dθ`.
+- Port areas are continuous and their derivatives are bounded.
+- Trapped and geometric compression ratios derived from geometry match the
+  values obtained by evaluating `V_cyl` at EPC and at TDC.
+
+**Behavioural** — bands, at wide-open throttle, ~7000 rpm:
+
+| | Target band |
+|---|---|
+| Peak cylinder pressure | 30 – 40 bar |
+| BMEP | 4.5 – 6.5 bar |
+| Indicated power | 2.5 – 3.7 kW (3.5 – 5 hp) |
+| Delivery ratio | 0.6 – 0.9 |
+| Trapping efficiency | 0.5 – 0.75 |
+| Scavenging efficiency | 0.7 – 0.9 |
+| Exhaust gas temperature | 500 – 700 °C |
+| Mean piston speed | 9.1 m/s (derived — a sanity check on the geometry) |
+
+**These bands are stated from general engineering knowledge and are not yet
+sourced.** They are the right order and they are what the class of engine
+does, but before any of them becomes a failing test they get pinned to a row
+in §12 — Blair Ch. 1–2 for the scavenging numbers, Heywood Ch. 2 and 6 for
+BMEP and heat transfer. A test threshold nobody can trace is worse than no
+test, because it will eventually be "fixed" by moving it.
+
+---
+
+## 4. Architecture
+
+### 4.1 Systems
+
+The split is antsim's §4.1, for antsim's reasons: the numeric core has no
+dependencies at all, so the engine can be built and tested on a machine with
+no GPU and no graphics stack, and only `cl-piston/render` knows that OpenGL
+exists.
+
+```
+cl-piston.asd
+  cl-piston            core. deps: none
+  cl-piston/render     GL 4.5, meshes, shaders, headless EGL, PNG.
+                       deps: cffi, cl-opengl
+  cl-piston/live       window, orbit camera, UI.  deps: cl-glfw3
+  cl-piston/audio      radiation, modal body, PulseAudio/ALSA.  deps: cffi
+  cl-piston/test       FiveAM core suite — no GPU required
+  cl-piston/render-test  GL tests, skipped when no context is available
+  cl-piston/audio-test   spectra of rendered WAVs — no sound card required
+
+cl-piston-gl-preload.asd
+  cl-piston-gl-preload   pulled in via :defsystem-depends-on
+```
+
+The preload **must** be a separate primary system in its own `.asd`, pulled
+in with `:defsystem-depends-on`, because that is the only ASDF hook that runs
+before ordinary dependencies — and it has to run before `cl-opengl` binds a
+libGL. This is not stylistic. See §5.8.
+
+```
+src/package.lisp          the CL-PISTON package (nickname PIST)
+src/util.lisp             specialised array types + constructors   [from antsim]
+src/math/vec.lisp         vec3/vec4: dot, cross, normalise
+src/math/mat.lisp         mat4: mul, invert, perspective, look-at, quaternions
+src/engine/params.lisp    §3.1 — the one geometry and calibration block
+src/engine/geom.lisp      crank-slider, volumes, the port area tables of §3.3
+src/engine/gas.lisp       ideal-gas mixtures, orifice flow, Wiebe, Woschni
+src/engine/scavenge.lisp  Benson–Brandham, and the three efficiencies
+src/engine/cycle.lisp     the RK4 step: thermodynamics and dynamics together
+src/engine/history.lisp   ring buffers — p–V, torque, pressure traces
+src/render/preload.lisp   the driver's libGL, before cl-opengl  [from antsim]
+src/render/png.lisp       dependency-free PNG writer            [from antsim]
+src/render/egl.lisp       headless GL 4.5 core context          [from antsim]
+src/render/offscreen.lisp FBO target, shader compile/link       [from antsim]
+src/render/mesh.lisp      procedural parts, built from engine/params
+src/render/shaders.lisp   GLSL: solids, section caps, volume, arrows
+src/render/camera.lisp    perspective orbit camera  [antsim's view.lisp shape]
+src/render/charge.lisp    the scavenging scalar field of §5.4
+src/render/plume.lisp     §6 — the fluid grid, its GPU passes, the raymarch
+src/render/scene.lisp     the frame — surface-agnostic, FBO or window
+src/render/hud.lisp       the 3×5 font and the instruments      [from antsim]
+src/render/ui.lisp        immediate-mode sliders and toggles
+src/audio/source.lisp     §7.1 — monopole radiation from port volume flow
+src/audio/body.lisp       §7.3 — the modal resonator bank
+src/audio/mix.lisp        §7.4 — decimation, the ring buffer, the mix
+src/audio/wav.lisp        dependency-free WAV writer, the PNG writer's twin
+src/audio/backend.lisp    §7.5 — PulseAudio, ALSA behind it
+src/live/window.lisp      GLFW, input, the clock
+tests/                    FiveAM suites, including §3.12
+```
+
+Six of those files arrive from antsim as working code rather than as designs.
+That is most of the reason this project can reach a picture in two milestones
+instead of five, and it is worth being explicit that M0 is largely a **copy
+job with attribution**, not a rewrite.
+
+### 4.2 What we own instead of depending on
+
+Two pieces are written rather than pulled in.
+
+**Linear algebra** (`src/math/`). A `mat4`/`vec3`/quaternion module is about
+250 lines and every one of them is unit-testable against identities that do
+not require a GPU: `M·M⁻¹ = I`, `look-at` composed with its inverse, a
+perspective matrix mapping the frustum corners to the NDC cube. Pulling in
+`3d-matrices` would put a dependency into the one system that is meant to
+have none, to save code that the test suite would have to pin anyway.
+
+**Immediate-mode UI** (`src/render/ui.lisp`). The throttle slider, the load
+slider and the toggles are a rectangle, a hit test and a drag. Built on the
+same textured-quad path the HUD already needs, it is roughly 250 lines and
+introduces no foreign library, no event model and no second way of getting
+input. A GUI toolkit here would be the largest dependency in the project, in
+service of four widgets.
+
+### 4.3 The clock
+
+Fixed **crank-angle** step (§3.4), and the window converts wall-clock time
+into crank angle:
+
+```
+Δθ = ω · Δt_wall · speed        steps = floor(carry += Δθ/Δθ_step)
+```
+
+carrying the fractional remainder, so that very slow speeds do not quantise
+to zero and fast ones do not depend on the frame rate. This is
+`antsim/src/live/window.lisp:528` with the units changed, and the carry is
+the part that matters — without it 0.001× simply stops.
+
+`speed` spans 10⁻⁴ to 4. Slow motion is the working range (§2.6).
+
+### 4.4 State, and why it is small
+
+Ten doubles: `(θ, ω)` for the crank, `(m_fresh, m_burned, T)` for each of the
+cylinder and the crankcase, plus `m_fuel` unburned in the cylinder. Nothing
+else in the model persists between steps.
+
+That smallness is worth protecting, because it means an entire cycle can be
+recorded step-by-step into a ring buffer for the instruments of §5.7 at no
+cost, a state can be snapshotted and restored for free, and there is no
+allocation anywhere in the integrator.
+
+The renderer's charge field (§5.4) is *not* part of this. It is a display
+quantity, driven by the model, and nothing in the physics reads it. Keeping
+that boundary sharp is what stops the picture from quietly becoming an input
+to the simulation.
+
+---
+
+## 5. Rendering
+
+### 5.1 The pipeline
+
+Perspective, depth-buffered, forward-rendered, MSAA on. Passes in order:
+
+1. **Solids** — cylinder, piston, rod, crank, flywheel. Blinn–Phong with a
+   rim term, one key light, one fill, one rim; metal reads as metal mostly
+   through the rim and a mild environment tint rather than through a full
+   PBR pipeline the scene does not need.
+2. **Section caps** — §5.3, the stencil pass that makes cut metal look solid.
+3. **Gas volumes** — the raymarched charge of §5.4, translucent, back to
+   front, depth-tested against the solids but not writing depth.
+4. **Flame** — §5.5, additive.
+5. **Exhaust plume** — §6, the same raymarcher over a much larger and much
+   coarser grid, plus the heat-shimmer refraction.
+6. **Arrows** — §5.6, instanced, depth-tested, optional.
+7. **Overlay** — §5.7, screen space, no camera.
+
+### 5.2 The parts are generated, not modelled
+
+Every piece of geometry is built at startup from `engine/params` by a small
+set of helpers — lathe a profile around an axis, extrude a polygon, subtract
+a prism to cut a port window, fillet an edge. The cylinder gets its fins from
+a fin count and pitch; the piston gets its ring grooves and skirt length; the
+crank gets its web shape and counterweight; the ports get cut where §3.1 says
+they are.
+
+Change the stroke and both the picture and the physics change from one edit.
+That is the §2.1 principle, and it is the antmesh lesson applied to a case
+where it matters even more than it did there: here the geometry *is* the
+valve timing, so a mesh that disagreed with the model would be showing a
+different engine from the one being simulated.
+
+A consequence worth taking: **the port windows in the mesh are the same
+numbers as the port area table**, so when you watch the crown uncover the
+exhaust, the flow starting is that uncovering and not something timed to
+coincide with it.
+
+### 5.3 The cutaway
+
+The default view is a half section, because the whole point is seeing inside.
+
+A user-movable clip plane through `gl_ClipDistance`, plus a stencil pass that
+fills the cut face so severed metal reads as solid rather than hollow. The
+plane is on a slider (§8) and sweeping it through the engine is one of the
+better ways to understand where the transfer passages actually go.
+
+### 5.4 The gas — the beautiful part, and the honest caveat
+
+**The physics is zero-dimensional. The picture must not be.**
+
+Say that plainly, because it is the one place where the picture claims more
+than the model knows. The cylinder in §3.4 has *one* pressure and *one*
+temperature; it does not have a left side and a right side. What the renderer
+does is tell a spatially plausible story that is driven, everywhere, by
+quantities the model does compute.
+
+A coarse scalar field over the cylinder and crankcase carries burned fraction
+and temperature. It is advected each frame along a **fixed loop-scavenge flow
+template** — the Schnürle pattern, up the back wall, across under the head,
+down the exhaust side — whose *strength* at each moment is the actual mass
+flow through the actual transfer ports, and whose totals are renormalised to
+match the model's actual masses. So the field never invents gas and never
+disagrees with the burned fraction or the trapped mass; it only distributes
+them.
+
+Raymarched in the fragment shader of the volume's bounding geometry. Fresh
+charge cool and faintly blue, burned products hot orange fading down to soot
+grey, opacity from density.
+
+What you get to watch, and what makes it worth doing:
+
+- The exhaust cracking open and the blowdown pulse leaving at speed while the
+  transfers are still shut.
+- The two transfer streams rising up the back wall, meeting, turning over
+  under the head, and pushing the burned gas ahead of them — displacement
+  scavenging, visible.
+- The moment the front breaks up and mixing takes over (`Λ_pd`, §3.8).
+- A ribbon of fresh mixture going straight out of the exhaust port having
+  done nothing. This is the short-circuit fraction `σ`; it is why a
+  two-stroke smells, why it is thirsty, and why it was legislated off the
+  road. It is also the single most valuable thing in the whole picture,
+  because it is the thing a diagram cannot show.
+
+### 5.5 The flame is the heat release
+
+A kernel at the plug whose **radius is derived from the Wiebe burned mass
+fraction**: burned mass → burned volume at the current density → radius of
+the equivalent sphere, clipped to the chamber. Turbulent wrinkling is noise
+on the surface, and it is cosmetic; the radius is not.
+
+So the flame does not merely look right at the right moment — it *is* the
+heat release curve, and if ignition timing is advanced on the slider the
+flame starts earlier because the combustion started earlier. Anything else
+would be an animation timed to coincide with the physics, which is the exact
+failure mode §2.1 exists to prevent.
+
+### 5.6 Forces as arrows
+
+The §3.10 set, drawn as instanced 3D arrows at their real points of
+application, scaled by magnitude against a legend that gives the scale in
+newtons. Off by default; a toggle each for gas, inertia, rod, side thrust and
+crank tangential.
+
+The one to watch is side thrust flipping sides at TDC. It explains piston
+slap, thrust faces and oval bore wear in about two seconds of watching, which
+is faster than any paragraph.
+
+### 5.7 The instruments
+
+Screen space, no camera, drawn with antsim's 3×5 bitmap font plus a 5×7 for
+headings — both authored as ASCII art in the source so they can be read and
+corrected rather than being a wall of hex.
+
+- **p–V indicator diagram**, live, with the current point on it. The classic,
+  and on a two-stroke it has the loop shape nothing else does.
+- **Pressure vs crank angle**, cylinder and crankcase on one axis — this is
+  where you see the crankcase pump leading the cylinder by half a turn.
+- **Port timing wheel**, the §3.1 table drawn as arcs with a needle at the
+  current angle, and the blowdown window shaded.
+- **Torque vs crank angle**, showing it going negative on compression.
+- **Readouts** — rpm, throttle, the three §3.8 efficiencies, peak pressure,
+  BMEP, residual fraction.
+
+### 5.8 Headless, and the libGL trap
+
+Carried over from antsim §5.4 verbatim, because it cost real time to find
+once and should never cost it again:
+
+> `cl-opengl` asks the loader for `libGL.so.1`. On a machine with both Mesa
+> and NVIDIA it may get Mesa's — while the EGL context came up on the NVIDIA
+> vendor. **Nothing errors.** Entry points resolve, buffer and framebuffer
+> names are handed out, and every pixel comes back black, because the
+> dispatch layer has no current context. `(gl:get-string :version)` returning
+> `NIL` is the tell.
+
+Hence `preload.lisp` via `:defsystem-depends-on`, and hence the
+`guix shell nvda@580 --` wrapper on every GPU target. **If frames come back
+black, check `(gl:get-string :version)` first.**
+
+The software path (`guix shell mesa -- env LIBGL_ALWAYS_SOFTWARE=1`) gives a
+real GL 4.5 core context on llvmpipe, so the render suite runs in full in CI
+rather than skipping. It is slow and that does not matter.
+
+---
+
+## 6. The exhaust plume — a real fluid, not a particle trick
+
+The engine does not end at the exhaust port. What leaves it is hot, dirty and
+buoyant, and what it then does is a fluid dynamics problem in its own right —
+one that is *visible*, unlike everything inside the cylinder, and one that
+anybody who has stood behind a two-stroke already knows the answer to.
+
+So it gets simulated rather than faked. No billboard sprites, no particle
+system with a hand-drawn curve, no scrolling noise texture. A velocity field
+over the air around the engine, solved.
+
+### 6.1 The solver
+
+Incompressible Navier–Stokes on a fixed Eulerian grid over the volume
+surrounding the engine, in the **Stable Fluids** formulation — semi-Lagrangian
+advection, which is unconditionally stable at any step size, followed by a
+pressure projection that makes the field divergence-free:
+
+```
+1. advect    u ← u(x − u·Δt)              semi-Lagrangian, MacCormack-corrected
+2. forces    u ← u + Δt·(f_buoy + f_vort)
+3. project   ∇²p = ∇·u/Δt ;  u ← u − ∇p    Jacobi / multigrid V-cycle
+4. advect    ρ_s, T along the corrected u
+```
+
+Fields on a staggered MAC grid: velocity `u`, smoke density `ρ_s`, temperature
+`T`. Buoyancy is the term that makes the plume rise and it is the obvious one:
+
+```
+f_buoy = ( β·(T − T_ambient) − α·ρ_s ) · ŷ
+```
+
+hot gas up, soot loading down.
+
+Semi-Lagrangian advection is stable but heavily dissipative — it eats exactly
+the small-scale curl that makes smoke look like smoke. **Vorticity
+confinement** (Fedkiw et al.) puts it back by adding a force along the
+gradient of vorticity magnitude, restoring the swirl the interpolation
+damped out. MacCormack advection reduces the loss in the first place. Both
+are needed; either alone gives grey mush.
+
+The whole thing runs on the GPU as ping-ponged 3D textures — advection and
+Jacobi are both trivially parallel and this is what compute shaders are for.
+A 128×192×128 grid over a domain a few engine-lengths across, marched at half
+resolution and upsampled, with curl-noise detail added at render time for
+structure below the cell size.
+
+### 6.2 Boundaries, and why the plume curls around the fins
+
+The engine's own solids are voxelised into the grid as no-slip obstacles.
+That is not decoration: it is what makes the plume wrap around the cylinder,
+catch on the cooling fins and rise up the back of the barrel instead of
+floating through it. Domain edges are open — outflow, with the field free to
+leave.
+
+There is a genuine option here for ambient air movement: a settable draught
+across the domain, which blows the plume sideways and is worth having simply
+because a plume in perfectly still air looks artificial.
+
+### 6.3 The coupling — where the honesty is
+
+The source at the pipe outlet is **not** a constant emitter, and this is the
+entire point of the section.
+
+Every quantity injected into the fluid comes from the engine model of §3:
+
+| Injected | Comes from |
+|---|---|
+| Mass flux | the exhaust port mass flow of §3.7, this step |
+| Jet velocity | that flow through the outlet area — choked during blowdown |
+| Temperature | the cylinder gas temperature as it leaves |
+| Smoke density | the **unburned** fraction leaving: short-circuited fresh charge (§3.8) plus the oil in the fuel |
+
+Four things fall out of that table for free, and they are the four things
+that make the plume worth simulating:
+
+**It pulses.** One puff per revolution, because the engine fires every
+revolution and the exhaust port opens once per revolution. At idle you see
+discrete rings leaving the pipe; as the revs rise they merge into a
+continuous jet. Nothing in the code says "make puffs" — the port opens and
+closes and the fluid does the rest.
+
+**It smokes when the engine is running badly.** Opacity is driven by the
+short-circuit fraction `σ` and the trapping efficiency of §3.8. Rich, cold,
+badly scavenged, wrong ignition — all of them show up in the air. **The blue
+haze of a two-stroke is the short-circuit loss, made visible from outside the
+engine.** §5.4 shows that same charge going straight out of the port inside
+the cylinder; §6 shows where it ends up. They are the same mass, tracked.
+
+**It rises harder when it is hotter.** Exhaust gas temperature is a model
+output (§3.12 bands it at 500–700 °C), and buoyancy reads it directly, so a
+labouring engine has a lazier, denser, lower plume than one on song.
+
+**It fills the screen.** A 50 cm³ engine at wide-open throttle moves on the
+order of 5–7 g/s of gas. Over a few seconds that is a room's worth of plume,
+and the domain is sized so that this is what happens rather than something
+that has to be arranged.
+
+### 6.4 Rendering it
+
+The same raymarcher as §5.4, over the plume's density field: single
+forward-scattering approximation, a warm in-scatter from the key light, and
+optical depth from `ρ_s`. Heat shimmer over the fins and immediately above
+the pipe as a screen-space refraction driven by the temperature field —
+cheap, and one of those details whose absence is felt rather than noticed.
+
+---
+
+## 7. Sound — the engine as an acoustic source
+
+The sound is a **simulation result**, not an asset. Nothing is sampled,
+nothing is looped, and there is no table of engine noises indexed by rpm.
+Every sample that reaches the speaker is computed from a pressure or a force
+the model already produced for other reasons.
+
+That constraint is worth stating sharply because it is easy to violate
+half-way and end up with a physically-driven filter over a recorded loop,
+which is what most engine audio actually is. Here the chain from cylinder to
+loudspeaker has no recording anywhere in it.
+
+### 7.1 What actually makes the noise
+
+Four sources, three of them already computed:
+
+**The exhaust, which is most of it.** An engine is loud because a pipe open
+at one end is being pressure-pulsed at the other. The acoustic source is the
+**volume velocity** at the outlet, and a compact source radiating into half
+space gives
+
+```
+p(r, t) = ρ₀/(2πr) · dQ/dt (t − r/c)
+```
+
+— the far-field pressure is the *time derivative* of the volume flow. That
+derivative is why an engine barks rather than hums: the sharpness of the
+blowdown edge, not its size, is what you hear.
+
+**The intake.** The carburettor mouth is a second open end being pulsed by
+the same piston, half a turn out of phase, and it is the source of the honk
+a two-stroke makes under load. Same equation, on the inlet port flow of §3.7.
+
+**Piston slap.** §3.10's side thrust reverses at TDC as the rod crosses the
+axis, and the piston crosses its clearance and hits the other side of the
+bore. The magnitude of that impulse is the *rate* of the thrust reversal,
+which the dynamics already computes. It excites the structure — see §7.3 —
+and it is the mechanical rattle that says "two-stroke" as much as the exhaust
+note does.
+
+**Combustion knock and bearing load.** The pressure rise at ignition is a
+step input to the same structure, and its steepness is `dp/dθ`, which §3.5
+already produces. Advance the ignition too far on the slider and it should
+become audible before it becomes visible.
+
+### 7.2 The pipe is the instrument — and M9 pays for it twice
+
+At M3 there is no pipe, and the exhaust source is the port flow through the
+compact-monopole radiation above. That is already a real, rpm-dependent bark
+with the right harmonic series, and it is enough to make the engine feel
+alive from the moment it first runs.
+
+At **M9** the quasi-1D unsteady solver arrives in the expansion chamber, for
+the sake of the power band — and it computes, at every step, the pressure at
+the open end of the pipe. *That is the sound.* No extra model, no acoustic
+approximation bolted alongside: the same solver that gives the engine its
+torque curve gives it its voice, because in a real two-stroke those are
+literally the same physics. The megaphone and the baffle cone that plug the
+port also shape every harmonic that leaves it.
+
+There is a happy accident in the numbers. The pipe solver's step is bounded
+by CFL — mesh spacing over the speed of sound in hot gas, roughly 5 mm over
+~700 m/s ≈ 7 µs. That is a **140 kHz sample rate**. The gas dynamics solver
+is already running at nearly three times audio rate for reasons that have
+nothing to do with audio.
+
+### 7.3 The body, as a set of resonators
+
+The impulses of §7.1 do not reach the ear directly; they shake a lump of
+aluminium first. A small bank of damped modal resonators stands in for the
+structure:
+
+```
+ÿ + (ω_k/Q_k)·ẏ + ω_k²·y = impulse_k(t)
+```
+
+A dozen modes with fitted frequencies and Q factors — the barrel, the
+crankcase, the fins, the mounting. This is modal synthesis, and it is
+physically motivated rather than sampled: the impulses are computed forces,
+and the modes are the object they hit. Changing the flywheel mass or the fin
+count should be able to change these, eventually.
+
+### 7.4 Sample rate — the coupling nobody expects
+
+The integrator steps in **crank angle** (§3.4), so its sample rate in *time*
+is proportional to engine speed. At 0.25 °CA and 7000 rpm that is 168 000
+steps per second — comfortably above audio. At 1500 rpm it is 36 000, which
+is **below 48 kHz**, and the audio would alias badly.
+
+So the audio requirement puts a floor under the integration step:
+
+```
+Δθ ≤ min( Δθ_nominal, 6·rpm / f_audio_min )
+```
+
+With `f_audio_min = 96 kHz` (2× oversampled), idle at 1500 rpm needs
+0.094 °CA. That costs nothing, because idle is exactly where the compute
+headroom is. It is a pleasing piece of design pressure: **the requirement to
+hear the engine sets a lower bound on how well it must be integrated**, and
+the bound is tightest where the engine is turning slowest.
+
+From the oversampled stream, a decimating low-pass gets to 48 kHz. The
+low-pass is not optional — port opening and blowdown are near-discontinuities
+with energy far above 24 kHz, and without it every one of them folds down
+into an audible whistle.
+
+### 7.5 Getting it out — PulseAudio, ALSA behind it
+
+`cl-piston/audio`, its own system, dependencies `cffi` alone.
+
+**PulseAudio** through the `libpulse-simple` API: `pa_simple_new`,
+`pa_simple_write`, `pa_simple_free`. Five foreign functions, a blocking write,
+and it suits a dedicated writer thread exactly. On this machine PipeWire's
+PulseAudio compatibility layer is what will answer, which is fine — it is the
+same ABI. On Guix the library comes from the `pulseaudio` package and needs
+the same `LD_LIBRARY_PATH`-inside-the-shell treatment as GLFW does (the
+Makefile already knows this trick; `$GUIX_ENVIRONMENT` does not exist until
+the shell has been entered).
+
+**ALSA** through `libasound` — `snd_pcm_open`, `snd_pcm_writei` — as the
+fallback when no PulseAudio server answers. More setup, no other difficulty.
+
+The backend is chosen at runtime by trying PulseAudio first, and **failing to
+find either is not an error**: the engine runs silently and says so once. A
+simulation that refuses to start because a machine has no sound card would be
+a bad trade.
+
+### 7.6 Threading, and what happens in slow motion
+
+The simulation writes samples into a lock-free ring buffer; the writer thread
+blocks on `pa_simple_write` and does nothing else. Physics runs in bursts at
+frame rate, audio drains continuously, and 50–100 ms of buffer absorbs the
+difference. Nothing in the audio path allocates.
+
+Slow motion (§2.6) is the interesting case, and it deserves a decision rather
+than a fudge. Simulated time is not wall-clock time, so at 0.01× a second of
+audio takes a hundred seconds to generate and the pitch falls through the
+floor.
+
+The choice taken: **play it stretched, honestly, down to 0.05×, and mute
+below that.** In slow motion you hear the events come apart — the blowdown
+becomes a discrete *whoomp*, the transfer a hiss, the slap a distinct knock —
+and that is not a defect, it is the most instructive thing the audio can do.
+It is the same argument as §2.6 makes for the picture.
+
+The rejected alternative was a second copy of the cycle solver running locked
+to real time purely to feed the speaker. It would sound right at any playback
+speed, and it would mean two engines that could disagree. One model.
+
+### 7.7 Sound is testable headless, and it is tested that way
+
+The same argument as §2.3, applied to audio: a dependency-free **WAV writer**
+alongside the PNG writer, and `make sound-gallery` producing files the way
+`make gallery` produces images. No sound card involved, in CI or anywhere
+else.
+
+What the suite asserts on a rendered clip:
+
+- The fundamental sits at **rpm/60 Hz** — a two-stroke fires every
+  revolution, so 7000 rpm gives 116.7 Hz where a four-stroke single would
+  give 58. Getting this wrong is the single most likely modelling error and a
+  spectrum check catches it immediately.
+- The harmonic series is strong and extends far, as a sharply pulsed source
+  requires.
+- Sweeping the throttle sweeps the fundamental, monotonically.
+- No clipping, no NaN, no DC offset, and no energy above the Nyquist
+  frequency that the decimation should have removed.
+- After M9: the pipe's resonances appear in the spectrum at the frequencies
+  its geometry predicts, and they move when the pipe is lengthened.
+
+---
+
+## 8. Interaction
+
+### 8.1 Starting it by hand
+
+Grab the piston, the flywheel or the crank web with the left mouse button and
+drag. While held, the drag drives crank angle directly — the physics is
+still running underneath, so you can feel compression resisting near TDC —
+and on release the recent angular velocity of the drag is handed to the
+crank as its initial `ω`.
+
+Then it is §3.11's problem, and it either catches or it does not.
+
+This is the interaction the whole project is built around, and it is worth
+being clear about why it is better than a start button: a button asserts that
+the engine runs. Dragging it *asks*, and the answer depends on the throttle,
+the ignition timing, how hard you pulled and where the piston happened to be.
+
+### 8.2 The controls
+
+| | |
+|---|---|
+| **Throttle** slider | inlet `C_d` multiplier — §3.7, the only place it enters |
+| **Load** slider | `τ_load` — a brake, so you can lug it and stall it |
+| **Ignition timing** slider | `θ_ign`, 0–35° BTDC |
+| **Section plane** slider | §5.3 |
+| **Volume** slider | §7 — and a mute that stops the writer, not the model |
+| **Draught** slider | §6.2 — ambient air movement across the plume domain |
+| **Speed** | 10⁻⁴ … 4×, plus pause and single-step. Audio stretches to 0.05× and mutes below (§7.6) |
+| left drag | kick-start (§8.1), or orbit when not on a part |
+| right drag / wheel | pan, dolly |
+| number keys | preset views: section, top end, crankcase, whole engine |
+| `f` `g` `p` `t` | toggle forces, gas, p–V, timing wheel |
+| `e` | the plume: full, cheap, off (§10 — it is allowed to cost nothing) |
+| `h` / `?` | the key legend, on by default |
+
+Input reads **characters** rather than key positions wherever the meaning is
+the character, because GLFW reports positions on a US layout and on a QWERTZ
+keyboard `+` arrives as `:RIGHT-BRACKET`. antsim learned that one the hard
+way; the note in its `window.lisp` is worth re-reading before writing this
+file.
+
+---
+
+## 9. Milestones
+
+Shaped like antsim's: each ends in something verifiable, and the risky spikes
+come early. `main` holds the stable line, each milestone is developed on
+`milestone/mN` and merges when its acceptance criteria pass.
+
+**M0 — the stack stands up.** Six systems, package, the preload, EGL context,
+PNG writer, WAV writer, FiveAM wired, Makefile with the guix targets, and
+`math/vec` + `math/mat` with their identity tests. A headless context comes up
+and writes a non-black PNG; a synthesised tone comes out of PulseAudio and
+also lands in a WAV. *Proves the whole toolchain — graphics and audio —
+before any design is committed to it.* Since several files arrive from antsim,
+this is mostly a careful copy.
+
+**M1 — kinematics and dynamics, no combustion.** `engine/params`,
+`engine/geom`, the port area tables, and the §3.9 equation of motion with gas
+forces stubbed to atmosphere. *Ends when:* closed-form kinematics match
+numeric differentiation; a motored cycle conserves energy; flywheel coast-down
+matches the analytic solution of the friction model; port timings derived from
+geometry match §3.1's table. **No GL, no sound, no GPU.**
+
+**M2 — the renderer and the window.** Procedural meshes, orbit camera, section
+plane, shading, GLFW window, the clock. Drag the flywheel and watch the
+mechanism turn. *First time you can see anything*, and it comes before the
+thermodynamics deliberately — a wrong port height is instantly obvious in a
+picture and nearly invisible in a number.
+
+**M3 — it fires.** `engine/gas`, `engine/scavenge`, `engine/cycle`: the 0D
+thermodynamics, port flow, Wiebe, Woschni, Benson–Brandham. *Ends when the
+§3.12 acceptance list passes* — structural checks exactly, behavioural bands
+approximately. It starts, idles, revs, responds to the throttle, and stalls
+under load. **This is the milestone that decides whether the physics is right,
+and it is checked headless.**
+
+**M4 — the gas picture.** The in-cylinder charge field, the advection
+template, volume raymarching, the flame kernel. *Ends when* short-circuit loss
+is visible as a ribbon out of the exhaust port and the displacement-to-mixing
+transition can be watched happening.
+
+**M5 — first light on sound.** `cl-piston/audio` end to end: the §7.1 monopole
+radiation from exhaust and intake port flow, the §7.4 step-rate floor and
+decimation, the ring buffer, PulseAudio with the ALSA fallback. Piston slap
+and the modal body of §7.3. *Ends when* `make sound-gallery` writes WAVs whose
+spectra pass §7.7 — fundamental at rpm/60, monotonic under a throttle sweep,
+nothing above Nyquist — **and** the engine can be heard to start, idle and rev
+in the live window. Crude compared to what M9 will make it, and already a real
+engine note computed from real pressures.
+
+**M6 — the plume.** The §6 fluid solver on the GPU, obstacle voxelisation, the
+§6.3 coupling to the exhaust port, and the raymarch. *Ends when* the plume
+visibly pulses once per revolution at idle and merges into a jet with revs;
+smoke density tracks the short-circuit fraction, so that a badly-set engine
+smokes and a well-set one does not; and the plume wraps the cooling fins
+rather than passing through them.
+
+**M7 — forces and instruments.** Arrows, p–V, pressure and torque traces, port
+timing wheel, the readouts.
+
+**M8 — the controls.** Kick-start by dragging, the sliders, preset views, the
+key legend. *Ends when* someone who has not read this document can sit down
+and get it running.
+
+**M9 — the exhaust pipe, and the note it makes.** Quasi-1D unsteady gas
+dynamics in a divergent–convergent expansion chamber: the mesh method over the
+pipe, the negative wave off the diffuser pulling extra charge through, and the
+positive wave off the baffle cone plugging the port before it closes.
+
+This milestone pays for itself twice (§7.2). *Ends when* the engine has a
+**power band** — a torque curve with a peak and a cliff rather than a smooth
+hump — **and** the exhaust note becomes a two-stroke's, with the pipe's
+resonances appearing in the spectrum at the frequencies its geometry predicts
+and moving when it is lengthened. It is last because it is the hardest single
+piece, and because everything before it is worth having without it.
+
+## 10. Risks
+
+**The pressure rise at TDC is stiff.** Mitigated by stepping in crank angle
+rather than time (§3.4), which makes the stiffness speed-independent, and by
+halving the step through combustion. If RK4 at 0.1 °CA still misbehaves the
+fallback is an implicit step over the combustion window only.
+
+**The start/idle/stall loop is a tuning problem, not a coding one.** Getting
+an engine that starts *reliably enough to be satisfying* and *unreliably
+enough to be honest* is a narrow band, and it depends on `τ_0`, the residual
+model of §3.5 and the friction coefficients together. Budget real time at M8.
+
+**Procedural CSG for the ports is fiddlier than it looks.** Cutting a curved
+window in a cylinder wall and getting clean caps is the kind of geometry
+problem that eats a day. Fallback: build the wall as a swept profile with the
+window boundary already in the profile, which avoids booleans entirely.
+
+**Volume rendering cost.** A raymarch through two volumes at 4K is not free.
+Mitigated by marching at half resolution and upsampling, which is invisible
+on gas.
+
+**The 0D-model / 3D-picture boundary.** §5.4 is the place where this project
+could quietly start lying. The mitigation is structural: the charge field
+lives in `render/`, nothing in `engine/` reads it, and its totals are
+renormalised to the model's masses every frame.
+
+**The libGL trap.** Already solved and carried over, and the test suite
+asserts a non-null GL version string rather than leaving it a mystery.
+
+**Audio glitching is the most user-visible failure mode there is.** A dropped
+frame is invisible; a buffer underrun is a click everybody hears. Mitigated by
+never allocating in the audio path, a generous ring buffer, and a writer
+thread that does nothing but write. The fallback if bursty physics still
+starves it is to run the cycle solver a fixed lead ahead of the audio clock
+rather than in step with the frame.
+
+**Aliasing in the sound.** The §7.4 step-rate floor and the decimating
+low-pass are both load-bearing. Getting either wrong produces a whistle that
+tracks rpm and *sounds like an engine*, which is the dangerous part — it is
+easy to mistake for a feature. The Nyquist assertion in §7.7 exists to catch
+it in CI rather than by ear.
+
+**The plume is the most expensive thing in the project.** A 128×192×128
+pressure projection every frame is not free even on a 3070. Mitigated by
+half-resolution marching, a multigrid V-cycle rather than raw Jacobi, and a
+quality setting that is allowed to reach zero — the plume is the one
+subsystem the engine is still complete without.
+
+**An Eulerian grid has edges.** Pull the camera back far enough and the plume
+walks out of its domain. Mitigated by sizing the domain generously and letting
+it follow the camera loosely; a hard failure here is cosmetic, not physical.
+
+---
+
+## 11. Decisions
+
+### Settled
+
+- Single-cylinder, piston-ported, loop-scavenged, ~50 cm³, air-cooled.
+- Staged gas dynamics: 0D filling-and-emptying at M3, quasi-1D exhaust at M9.
+- Own linear algebra and own immediate-mode UI; the core stays
+  dependency-free (§4.2).
+- Fixed crank-angle stepping, RK4.
+- All geometry generated from one parameter block (§2.1).
+- Headless EGL as the test path; the window as a second consumer (§2.3).
+- Benson–Brandham scavenging, because its phases are what the picture needs
+  to show (§3.8).
+- Sound is synthesised from computed pressures and forces; nothing is
+  sampled (§2.7, §7). PulseAudio first, ALSA behind it, silence if neither
+  answers.
+- The audio requirement sets a floor under the integration step (§7.4)
+  rather than the audio being resampled from whatever the physics gave it.
+- The exhaust plume is a real fluid solve (§6), not a particle system, and
+  its smoke density is the unburned fraction the model actually lost.
+- In slow motion the sound stretches honestly down to 0.05× and then mutes
+  (§7.6). One model, one clock.
+
+### Still open
+
+- **Reed valve or rotary inlet** as a switchable induction type. Both break
+  the inlet's symmetry about TDC and would make an instructive comparison —
+  the same engine, three induction systems, three torque curves. Cheap once
+  §3.7 exists, because a reed is a pressure-dependent area.
+- **The charge field's dimensionality** — a 2D axial–radial field revolved
+  for display, or a coarse 3D grid. The 2D one is much cheaper and, with a
+  loop-scavenged engine, probably tells the same story; the 3D one can show
+  the two transfer streams as separate streams rather than as a ring.
+- **Stereo, and where the listener stands.** Currently one channel from a
+  compact source. Exhaust and intake are physically a metre apart and
+  radiate differently; giving them positions and the listener a head would
+  cost little and add a lot. Directivity of the pipe mouth likewise.
+- **Whether the modal body of §7.3 should be derived rather than fitted.**
+  A dozen frequencies and Q factors are hand-set at M5. They could in
+  principle come from the geometry the mesh builder already has.
+- **Two-way coupling between the plume and the engine.** Currently the
+  exhaust drives the air and the air does not push back. Real back-pressure
+  from a still, hot, enclosed space is a genuine effect and would be cheap
+  once §6 exists.
+- **Multi-cylinder.** A twin would make the flywheel argument of §3.9 much
+  richer. Not before M9.
+- Whether to ship a **second engine** — a small four-stroke — purely to make
+  the two-stroke's compromises legible by contrast.
+
+---
+
+## 12. Sources, and what still needs checking
+
+- **Blair, G. P., *Design and Simulation of Two-Stroke Engines*** (SAE, 1996).
+  The standard reference for this engine type, and the intended source for
+  port timing conventions, discharge coefficients, the scavenging models of
+  §3.8 and the quasi-1D pipe method of M9.
+- **Heywood, J. B., *Internal Combustion Engine Fundamentals***. First law
+  formulation, BMEP and efficiency definitions, heat transfer.
+- **Woschni, G. (1967), SAE 670931.** The heat transfer correlation of §3.6,
+  including the `C₁`/`C₂` values.
+- **Wiebe, I.** The heat release function of §3.5; `a = 5`, `m = 2` are the
+  conventional spark-ignition values.
+- **Benson, R. S. & Brandham, P. T. (1969).** The two-zone scavenging model.
+- **Stam, J. (1999), "Stable Fluids".** The semi-Lagrangian advection and
+  pressure projection of §6.1.
+- **Fedkiw, R., Stam, J. & Jensen, H. W. (2001), "Visual Simulation of
+  Smoke".** Vorticity confinement, and the reason the plume has structure.
+- **Morse, P. M. & Ingard, K. U., *Theoretical Acoustics***, and Blair's own
+  chapters on exhaust noise: the compact-source radiation of §7.1 and the
+  acoustics of the tuned pipe.
+
+**Still unchecked, and flagged as such in the code until it is:** every
+number in §3.1's table and every band in §3.12. They are the right order of
+magnitude and the right shape for the engine class, and they are currently
+sourced to general engineering knowledge rather than to a page. Before any of
+them becomes a failing test threshold it gets a citation in a docstring
+(§2.2). The structural checks of §3.12 need no source and can be trusted from
+the day they are written; the behavioural bands cannot.
+
+---
+
+## Copyright
+
+© 2026 Mathias Menzel-Nielsen.
