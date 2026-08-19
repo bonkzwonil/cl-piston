@@ -57,6 +57,9 @@ uniform float u_rough;   // 0 mirror, 1 matte
 uniform float u_metal;
 uniform float u_cast;    // 0 machined, 1 sand-cast
 uniform float u_mark;    // 0 plain, > 0 = timing marks on the rim
+uniform sampler2D u_ao;
+uniform vec2 u_viewport;
+uniform float u_ao_on;
 
 // Three lights, none of them physical.  A key from over the viewer's
 // shoulder to read the form, a cool fill from the opposite side so the
@@ -211,7 +214,25 @@ void main() {
     vec3 env = environment(refl, rough) * envf * mix(0.35, 1.0, metal)
              + environment(n, 1.0) * albedo * kd * 0.55;
 
-    vec3 c = diff + spec * KEY_COL + env;
+    // Ambient occlusion multiplies the *ambient* terms only — the diffuse
+    // fill and the environment.  Not the key light and not the specular:
+    // a crevice is dark because less of the sky reaches it, not because
+    // the lamp pointed at it stopped working.
+    float ao = 1.0;
+    if (u_ao_on > 0.5) {
+        // Four bilinear taps at the corners of this pixel: the occlusion
+        // pass dithers its sample directions over a 2x2 grid, and this is
+        // the average that undoes it.  Cheaper than a separate blur pass
+        // and it needs no second buffer.
+        vec2 uv = gl_FragCoord.xy / u_viewport;
+        vec2 t = 0.5 / u_viewport;
+        ao = 0.25 * (texture(u_ao, uv + vec2(-t.x, -t.y)).r
+                   + texture(u_ao, uv + vec2( t.x, -t.y)).r
+                   + texture(u_ao, uv + vec2(-t.x,  t.y)).r
+                   + texture(u_ao, uv + vec2( t.x,  t.y)).r);
+    }
+
+    vec3 c = diff * mix(1.0, ao, 0.85) + spec * KEY_COL + env * ao;
 
     // A gentle filmic knee.  The denominator sets where the roll-off
     // starts; keeping it high leaves the midtones where the form is
@@ -338,5 +359,125 @@ void main() {
     }
 
     frag = vec4(col, a);
+}
+")
+
+;;; --------------------------------------------------------------------
+;;; Ambient occlusion (§5.9)
+;;; --------------------------------------------------------------------
+;;;
+;;; The largest single legibility win available on a machine of nested
+;;; cylinders, and the reason M4.1 waited for M4: it interacts directly
+;;; with a glowing chamber.
+;;;
+;;; Depth-only.  Normals are not written to a buffer and not reconstructed
+;;; from derivatives either — the estimate below compares linearised
+;;; depths in a screen-space disc, which is the cheapest thing that finds
+;;; the places this scene actually needs darkening: the roots of the fins,
+;;; the gap where the barrel meets the case, and the inside corners of the
+;;; section.  A hemisphere-sampled, normal-oriented kernel would be more
+;;; correct and would need a G-buffer to be correct *about*.
+
+(defparameter *depth-vertex-glsl* "#version 450 core
+layout(location = 0) in vec3 a_pos;
+uniform mat4 u_model;
+uniform mat4 u_viewproj;
+uniform vec4 u_section;
+void main() {
+    vec4 world = u_model * vec4(a_pos, 1.0);
+    gl_ClipDistance[0] = u_section.w - dot(u_section.xyz, world.xyz);
+    gl_Position = u_viewproj * world;
+}
+")
+
+(defparameter *depth-fragment-glsl* "#version 450 core
+void main() { }
+")
+
+(defparameter *ao-vertex-glsl* "#version 450 core
+out vec2 v_uv;
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    v_uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+")
+
+(defparameter *ao-fragment-glsl* "#version 450 core
+in vec2 v_uv;
+out float frag;
+
+uniform sampler2D u_depth;
+uniform vec2 u_viewport;
+uniform float u_near;
+uniform float u_far;
+uniform float u_proj;      // 1/tan(fovy/2), the projection's y scale
+uniform float u_radius;    // world metres
+
+float linear_depth(float d) {
+    float z = d * 2.0 - 1.0;                       // back to NDC
+    return (2.0 * u_near * u_far) / (u_far + u_near - z * (u_far - u_near));
+}
+
+void main() {
+    float d0 = texture(u_depth, v_uv).r;
+    if (d0 >= 0.9999) { frag = 1.0; return; }      // nothing drawn here
+    float z0 = linear_depth(d0);
+
+    // The sampling disc shrinks with distance, so the occlusion radius is
+    // roughly constant in *world* terms rather than in pixels — otherwise
+    // the effect strengthens as the camera pulls back, which reads as the
+    // engine getting dirtier the further away you stand.
+    float px = (u_radius / z0) * u_proj * u_viewport.y * 0.5;
+    px = clamp(px, 2.0, 96.0);
+
+    // Samples are taken in *opposite pairs*, which is the whole trick.
+    // A single depth tap cannot tell a crevice from a slope: on any
+    // surface tilted away from the camera roughly half the neighbourhood
+    // is nearer than the centre, and a one-sided test reads that as
+    // occlusion and washes every flat face grey.  A pair does not have
+    // that problem — on a plane one neighbour is nearer by as much as the
+    // other is farther, so the pair cancels, and only when *both* sides
+    // come towards the camera is the pixel genuinely sitting in a valley.
+    // This is what a normal-oriented hemisphere kernel buys with a
+    // G-buffer, bought here with a second texture fetch instead.
+    // Eight directions on their own streak: every pixel samples the same
+    // eight angles, so the pattern is coherent across a whole surface and
+    // shows up as spokes.  Rotating the set by one of four angles on a
+    // 2x2 pixel grid turns the spokes into a dither that a 2x2 average at
+    // sampling time removes completely — which is why the main shader
+    // reads this texture with four bilinear taps rather than one.
+    const int PAIRS = 8;
+    const float PI = 3.14159265;
+    ivec2 cell = ivec2(gl_FragCoord.xy) & 1;
+    float rot = float(cell.x + 2 * cell.y) * PI / (4.0 * float(PAIRS));
+
+    float occ = 0.0;
+    for (int i = 0; i < PAIRS; ++i) {
+        float a = float(i) * PI / float(PAIRS) + rot;
+        // Radius decoupled from direction order, so the sample set is a
+        // spiral rather than eight spokes of increasing length.
+        float r = sqrt((mod(float(i) * 5.0, float(PAIRS)) + 0.5)
+                       / float(PAIRS));
+        vec2 off = vec2(cos(a), sin(a)) * r * px / u_viewport;
+
+        float da = texture(u_depth, v_uv + off).r;
+        float db = texture(u_depth, v_uv - off).r;
+        // A tap that hits the background is not an occluder, and treating
+        // it as absent rather than skipping it is what keeps silhouettes
+        // from acquiring a bright halo.
+        float za = (da >= 0.9999) ? -1e9 : z0 - linear_depth(da);
+        float zb = (db >= 0.9999) ? -1e9 : z0 - linear_depth(db);
+
+        if (za > 0.0002 && zb > 0.0002) {
+            // Depth of the valley, in radii: rises to full occlusion at
+            // one radius, then falls back to nothing by two, because
+            // something that far in front is a separate object in front
+            // of this one, not a crease in it.
+            float t = min(za, zb) / u_radius;
+            occ += clamp(t * 2.0, 0.0, 1.0) * (1.0 - smoothstep(1.0, 2.0, t));
+        }
+    }
+    frag = clamp(1.0 - occ / float(PAIRS) * 1.15, 0.0, 1.0);
 }
 ")

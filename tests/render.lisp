@@ -826,3 +826,85 @@ positioned by the crank."
     ;; and the crank angle does not move it
     (is-about (aref open 13) (aref (pist:throttle-slide-matrix e pi 1d0) 13)
               1d-9)))
+
+;;; --------------------------------------------------------------------
+;;; §5.9 — ambient occlusion
+;;; --------------------------------------------------------------------
+
+(defun capture-ao (o s theta on)
+  (pist:bind-offscreen o)
+  (gl:clear-color 0.0 0.0 0.0 1.0)
+  (gl:clear :color-buffer-bit :depth-buffer-bit)
+  (pist:draw-engine s pist:*engine* theta
+                    (pist:frame-engine-camera pist:*engine*
+                                              :width (pist:offscreen-width o)
+                                              :height (pist:offscreen-height o))
+                    :section 0.0d0 :ambient-occlusion on)
+  (gl:finish)
+  (copy-seq (pist:read-offscreen o)))
+
+(test ambient-occlusion-removes-light-and-only-removes-light
+  "§5.9.  Occlusion is a statement about how much of the sky reaches a
+point, so switching it on can only ever make a pixel darker.  A pixel
+that gets *brighter* means the estimate is being read as light rather
+than as shadow — which is exactly what a silhouette halo is, and what an
+earlier version of this pass produced by dropping background taps out of
+the average instead of counting them as unoccluded."
+  (with-gl-or-skip (c :width 320 :height 240)
+    (pist:with-offscreen (o 320 240)
+      (let ((s (pist:make-engine-scene)))
+        (unwind-protect
+             (let* ((off (capture-ao o s 1.9d0 nil))
+                    (on (capture-ao o s 1.9d0 t))
+                    (brighter 0) (darker 0) (worst 0))
+               (loop for i below (length off)
+                     for d = (- (aref off i) (aref on i))
+                     do (cond ((> d 1) (incf darker) (setf worst (max worst d)))
+                              ((< d -1) (incf brighter))))
+               ;; A handful of pixels may cross a rounding boundary the
+               ;; other way; a halo is thousands.
+               (is-true (< brighter (/ (length off) 500))
+                        "~d subpixels got *brighter* with occlusion on" brighter)
+               (is-true (> darker (/ (length off) 100))
+                        "occlusion changed almost nothing (~d subpixels)" darker)
+               (is-true (> worst 12)
+                        "the deepest occlusion is only ~d levels — too weak to ~
+                         separate anything" worst))
+          (pist:destroy-scene s))))))
+
+(test ambient-occlusion-leaves-the-background-alone
+  "Nothing was drawn there, so there is nothing to occlude.  This is the
+test that fails if the depth prepass is empty and every pixel reads as
+fully enclosed, or if the disc taps wrap round the edge of the screen."
+  (with-gl-or-skip (c :width 320 :height 240)
+    (pist:with-offscreen (o 320 240)
+      (let ((s (pist:make-engine-scene)))
+        (unwind-protect
+             (let ((off (capture-ao o s 1.9d0 nil))
+                   (on (capture-ao o s 1.9d0 t)))
+               ;; The corners are background at this framing.
+               (dolist (corner (list 0 (- (length off) 3)))
+                 (loop for k below 3
+                       do (is (= (aref off (+ corner k)) (aref on (+ corner k)))
+                              "background subpixel ~d changed: ~d -> ~d"
+                              (+ corner k) (aref off (+ corner k))
+                              (aref on (+ corner k))))))
+          (pist:destroy-scene s))))))
+
+(test the-occlusion-buffer-follows-the-viewport
+  "One scene draws at half a dozen sizes — the gallery does, and a
+resizable window does it continuously.  The AO target has to be
+reallocated when that happens, or the estimate is sampled at the wrong
+scale for every frame after the first."
+  (with-gl-or-skip (c :width 320 :height 240)
+    (let ((s (pist:make-engine-scene)))
+      (unwind-protect
+           (dolist (size '((320 . 240) (200 . 150) (320 . 240)))
+             (pist:with-offscreen (o (car size) (cdr size))
+               (capture-ao o s 1.9d0 t)
+               (let ((a (pist:scene-ao s)))
+                 (is-true a "no AO target was made at ~dx~d"
+                          (car size) (cdr size))
+                 (is (= (pist:ao-target-width a) (car size)))
+                 (is (= (pist:ao-target-height a) (cdr size))))))
+        (pist:destroy-scene s)))))

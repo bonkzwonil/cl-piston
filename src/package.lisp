@@ -162,6 +162,9 @@
    #:setup-gas #:upload-charge #:draw-gas
    #:render-engine-png #:*materials* #:render-gallery #:*gallery-directory* #:headless-frame
    #:draw-poster #:render-poster
+   ;; render/ao — screen-space ambient occlusion (§5.9)
+   #:*ambient-occlusion* #:*ao-radius* #:ao-target #:ao-target-width
+   #:ao-target-height #:make-ao-target #:destroy-ao-target #:scene-ao
    ;; render/hud — screen-space overlay (§5.7)
    #:hud #:make-hud #:destroy-hud #:hud-reset #:hud-quad #:hud-text
    #:hud-bar #:hud-draw #:hud-panel #:hud-panel-size

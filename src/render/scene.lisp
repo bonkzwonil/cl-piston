@@ -45,7 +45,13 @@
   (gas-tex 0 :type unsigned-byte)
   (gas-w 0 :type fixnum)
   (gas-h 0 :type fixnum)
-  (gas-scratch nil :type (or null f32v)))
+  (gas-scratch nil :type (or null f32v))
+  ;; §5.9's ambient occlusion.  Allocated on first use and reallocated
+  ;; when the viewport changes, because the window is resizable and the
+  ;; gallery draws at half a dozen different sizes from one scene.
+  (depth-program 0 :type unsigned-byte)
+  (ao-program 0 :type unsigned-byte)
+  (ao nil :type (or null ao-target)))
 
 (defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0)
                                                  (metal 1.0) (cast 0.3))
@@ -243,6 +249,9 @@ check next rather than at the one that caused it."
             :background-program (link-program *background-vertex-glsl*
                                               *background-fragment-glsl*)
             :gas-program (link-program *gas-vertex-glsl* *gas-fragment-glsl*)
+            :depth-program (link-program *depth-vertex-glsl*
+                                         *depth-fragment-glsl*)
+            :ao-program (link-program *ao-vertex-glsl* *ao-fragment-glsl*)
             :empty-vao (gl:gen-vertex-array))))
     (setup-gas s (make-charge-field e))
     (setf (scene-parts s)
@@ -276,6 +285,11 @@ check next rather than at the one that caused it."
   (gl:delete-program (scene-solid-program s))
   (gl:delete-program (scene-background-program s))
   (gl:delete-program (scene-gas-program s))
+  (gl:delete-program (scene-depth-program s))
+  (gl:delete-program (scene-ao-program s))
+  (when (scene-ao s)
+    (destroy-ao-target (scene-ao s))
+    (setf (scene-ao s) nil))
   (gl:delete-vertex-arrays (list (scene-gas-vao s)))
   (gl:delete-buffers (list (scene-gas-vbo s)))
   (gl:delete-textures (list (scene-gas-tex s)))
@@ -299,8 +313,87 @@ check next rather than at the one that caused it."
     (when (>= loc 0)
       (gl:uniformf loc (v3x v) (v3y v) (v3z v)))))
 
+(defun %draw-depth-only (s e theta throttle section viewproj)
+  "The prepass.  Same geometry, same camera, same clip plane, no
+fragment work."
+  (let ((prog (scene-depth-program s)))
+    (gl:use-program prog)
+    (%uniform-matrix prog "u_viewproj" viewproj)
+    (let ((loc (gl:get-uniform-location prog "u_section")))
+      (when (>= loc 0)
+        (gl:uniformf loc 0.0 0.0 1.0 (float (or section 1.0d3) 1.0f0))))
+    (dolist (p (scene-parts s))
+      (%uniform-matrix prog "u_model"
+                       (funcall (scene-part-matrix-fn p) e theta throttle))
+      (gl:bind-vertex-array (scene-part-vao p))
+      (%gl:draw-elements :triangles (scene-part-count p)
+                         :unsigned-int (cffi:null-pointer)))
+    (gl:bind-vertex-array 0)))
+
+(defun %render-ao (s e theta camera throttle section viewport)
+  "Fill the scene's AO texture for this frame and leave the caller's
+framebuffer and viewport exactly as they were.  Returns the target."
+  (destructuring-bind (vx vy vw vh) viewport
+    (let ((a (scene-ao s))
+          (fbo (gl:get-integer :draw-framebuffer-binding)))
+      (when (and a (or (/= (ao-target-width a) vw)
+                       (/= (ao-target-height a) vh)))
+        (destroy-ao-target a)
+        (setf a nil (scene-ao s) nil))
+      (unless a
+        (setf a (make-ao-target vw vh)
+              (scene-ao s) a))
+
+      ;; Depth prepass.
+      (gl:bind-framebuffer :framebuffer (ao-target-depth-fbo a))
+      (gl:viewport 0 0 vw vh)
+      (gl:clear-depth 1.0)
+      (gl:enable :depth-test)
+      (gl:depth-mask t)
+      (gl:depth-func :less)
+      (gl:clear :depth-buffer)
+      (if section
+          (%gl:enable +gl-clip-distance0+)
+          (%gl:disable +gl-clip-distance0+))
+      (%draw-depth-only s e theta throttle section
+                        (m4* (camera-projection-matrix camera)
+                             (camera-view-matrix camera)))
+      (%gl:disable +gl-clip-distance0+)
+
+      ;; The estimate itself.  No depth, no blend — one value per pixel.
+      (gl:bind-framebuffer :framebuffer (ao-target-ao-fbo a))
+      (gl:viewport 0 0 vw vh)
+      (gl:disable :depth-test)
+      (let ((prog (scene-ao-program s)))
+        (gl:use-program prog)
+        (gl:active-texture :texture0)
+        (gl:bind-texture :texture-2d (ao-target-depth-tex a))
+        (let ((loc (gl:get-uniform-location prog "u_depth")))
+          (when (>= loc 0) (gl:uniformi loc 0)))
+        (let ((loc (gl:get-uniform-location prog "u_viewport")))
+          (when (>= loc 0)
+            (gl:uniformf loc (float vw 1.0f0) (float vh 1.0f0))))
+        (let ((loc (gl:get-uniform-location prog "u_near")))
+          (when (>= loc 0) (gl:uniformf loc (camera-near camera))))
+        (let ((loc (gl:get-uniform-location prog "u_far")))
+          (when (>= loc 0) (gl:uniformf loc (camera-far camera))))
+        (let ((loc (gl:get-uniform-location prog "u_proj")))
+          (when (>= loc 0)
+            (gl:uniformf loc (/ 1.0f0 (tan (* 0.5f0 (camera-fovy camera)))))))
+        (let ((loc (gl:get-uniform-location prog "u_radius")))
+          (when (>= loc 0) (gl:uniformf loc (float *ao-radius* 1.0f0))))
+        (gl:bind-vertex-array (scene-empty-vao s))
+        (gl:draw-arrays :triangles 0 3)
+        (gl:bind-vertex-array 0))
+      (gl:enable :depth-test)
+
+      (gl:bind-framebuffer :framebuffer fbo)
+      (gl:viewport vx vy vw vh)
+      a)))
+
 (defun draw-engine (s e theta camera &key section charge state
-                                          (throttle 0.0d0))
+                                          (throttle 0.0d0)
+                                          (ambient-occlusion *ambient-occlusion*))
   "Draw the engine at crank angle THETA.  Requires a bound framebuffer
 and a viewport; the caller owns those, because the caller knows whether
 it is a window or an offscreen target.
@@ -309,6 +402,13 @@ SECTION is the z coordinate of the cutting plane, or NIL for a whole
 engine.  Everything with z greater than it is discarded (§5.3)."
   (declare (type scene s) (type engine e) (type camera camera))
   (let ((theta (float theta 1.0d0)))
+    ;; §5.9's occlusion runs before anything is drawn into the caller's
+    ;; target, because it wants its own framebuffer and a clean depth
+    ;; buffer, and because the main pass then has the texture to sample.
+    (let ((ao (when ambient-occlusion
+                (%render-ao s e theta camera throttle section
+                            (coerce (gl:get-integer :viewport) 'list)))))
+
     ;; background first, with depth writes off so it never occludes
     (gl:disable :depth-test)
     (gl:use-program (scene-background-program s))
@@ -331,6 +431,18 @@ engine.  Everything with z greater than it is discarded (§5.3)."
       (gl:use-program prog)
       (%uniform-matrix prog "u_viewproj" viewproj)
       (%uniform-v3 prog "u_eye" (camera-eye camera))
+      (let ((loc (gl:get-uniform-location prog "u_ao_on")))
+        (when (>= loc 0) (gl:uniformf loc (if ao 1.0 0.0))))
+      (when ao
+        (gl:active-texture :texture1)
+        (gl:bind-texture :texture-2d (ao-target-ao-tex ao))
+        (gl:active-texture :texture0)
+        (let ((loc (gl:get-uniform-location prog "u_ao")))
+          (when (>= loc 0) (gl:uniformi loc 1)))
+        (let ((loc (gl:get-uniform-location prog "u_viewport")))
+          (when (>= loc 0)
+            (gl:uniformf loc (float (ao-target-width ao) 1.0f0)
+                             (float (ao-target-height ao) 1.0f0)))))
       (let ((loc (gl:get-uniform-location prog "u_section")))
         (when (>= loc 0)
           (gl:uniformf loc 0.0 0.0 1.0 (float (or section 1.0d3) 1.0f0))))
@@ -357,7 +469,13 @@ engine.  Everything with z greater than it is discarded (§5.3)."
       ;; there is nothing to see through.
       (when (and charge state section)
         (upload-charge s charge)
-        (draw-gas s e state charge viewproj (float section 1.0d0)))))
+        (draw-gas s e state charge viewproj (float section 1.0d0))))
+    ;; The AO texture stays bound on unit 1 for the whole solid pass and
+    ;; is released here; unit 0 belongs to the gas.
+    (when ao
+      (gl:active-texture :texture1)
+      (gl:bind-texture :texture-2d 0)
+      (gl:active-texture :texture0))))
   (values))
 
 ;;; --------------------------------------------------------------------
