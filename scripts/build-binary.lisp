@@ -32,11 +32,27 @@
 ;;; The same trick the Makefile uses: make this checkout findable without
 ;;; anything having been symlinked into ~/quicklisp/local-projects, so a
 ;;; clean CI job needs no setup step beyond installing Quicklisp itself.
-(let ((here (uiop:pathname-parent-directory-pathname
-             (uiop:pathname-directory-pathname *load-truename*))))
+;;;
+;;; Two details that only matter off Linux and in CI respectively:
+;;;
+;;;   * the separator is `;` on Windows and `:` everywhere else.  ASDF uses
+;;;     the platform's, and a hardcoded colon turns `D:\...\cl-piston:` into
+;;;     a drive letter followed by nonsense.
+;;;   * the existing value is *prepended to* rather than replaced.  The
+;;;     Windows release job sets this for the whole job, and a script that
+;;;     quietly overwrote it would be the reason some later step could not
+;;;     find something it had been told about.
+;;;
+;;; The push onto *CENTRAL-REGISTRY* is what actually does the work here;
+;;; the variable is set so that anything re-reading the source registry
+;;; afterwards agrees with us.
+(let* ((here (uiop:pathname-parent-directory-pathname
+              (uiop:pathname-directory-pathname *load-truename*)))
+       (sep (if (uiop:os-windows-p) ";" ":"))
+       (existing (uiop:getenv "CL_SOURCE_REGISTRY")))
   (push here asdf:*central-registry*)
   (setf (uiop:getenv "CL_SOURCE_REGISTRY")
-        (concatenate 'string (namestring here) ":")))
+        (concatenate 'string (namestring here) sep (or existing ""))))
 
 (defun quickload (system)
   (let ((ql (find-symbol (string '#:quickload) '#:ql)))
