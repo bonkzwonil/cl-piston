@@ -46,6 +46,8 @@ mutes, and the HUD says so.")
 (defvar *live-sound* nil)               ; the recorder
 (defvar *live-audio* nil)               ; the sink and its writer thread
 (defvar *live-muted* nil)
+(defvar *live-charge* nil)
+(defvar *live-gas* t)
 (defvar *live-realtime* 1.0d0
   "Achieved simulated seconds per real second, smoothed.
 
@@ -117,7 +119,9 @@ two-stroke and useless to watch.")
       ((#\s #\S) (setf *live-section* (not *live-section*)))
       ((#\, #\;) (decf *live-section-z* 0.004d0))
       ((#\. #\:) (incf *live-section-z* 0.004d0))
-      ((#\r #\R) (setf *live-state* (make-state :engine *live-engine*)))
+      ((#\r #\R) (setf *live-state* (make-state :engine *live-engine*))
+                 (when *live-charge*
+                   (charge-seed *live-charge* *live-engine* *live-state*)))
       ((#\i #\I) (setf *live-ignition* (not *live-ignition*))
                  (format t "~&ignition ~:[off~;on~]~%" *live-ignition*))
       ((#\l #\L)
@@ -125,6 +129,8 @@ two-stroke and useless to watch.")
               (next (or (second (member *live-fan* order)) (first order))))
          (setf *live-fan* next)
          (format t "~&load: ~a~%" (third (assoc next *live-fan-loads*)))))
+      ((#\g #\G) (setf *live-gas* (not *live-gas*))
+                 (format t "~&gas ~:[hidden~;shown~]~%" *live-gas*))
       ((#\m #\M) (setf *live-muted* (not *live-muted*))
                  (format t "~&sound ~:[on~;muted~]~%" *live-muted*))
       ;; Step resolution.  Coarser buys the headroom §7.6 needs to keep
@@ -232,6 +238,7 @@ Returns the engine state, so a session can keep poking at it afterwards."
           *live-camera* (frame-engine-camera engine :width width :height height)
           *live-scene* (make-engine-scene engine)
           *live-hud* (make-hud)
+          *live-charge* (make-charge-field engine)
           *live-paused* nil
           *live-drive* nil *live-brake* nil)
     (unwind-protect
@@ -280,6 +287,13 @@ Returns the engine state, so a session can keep poking at it afterwards."
                             ;; keep the recorder from hoarding samples
                             ;; nobody is going to hear
                             (sound-drain *live-sound*))
+                        ;; The charge field advances once per frame, not
+                        ;; once per simulation step (§5.4) — it is a
+                        ;; picture of the gas, at the rate pictures happen.
+                        (unless *live-paused*
+                          (charge-step *live-charge* engine *live-state*
+                                       (* dt *live-speed*)
+                                       :throttle *live-throttle*))
                         ;; What the simulation actually managed, against
                         ;; the wall clock it had to do it in.
                         (let ((spent (- (glfw:get-time) wall0)))
@@ -300,7 +314,9 @@ Returns the engine state, so a session can keep poking at it afterwards."
                       (draw-engine *live-scene* engine
                                    (engine-state-theta *live-state*)
                                    *live-camera*
-                                   :section (when *live-section* *live-section-z*))
+                                   :section (when *live-section* *live-section-z*)
+                                   :charge (when *live-gas* *live-charge*)
+                                   :state *live-state*)
                       (draw-engine-hud *live-hud* engine *live-state*
                                        (camera-width *live-camera*)
                                        (camera-height *live-camera*)
@@ -329,7 +345,8 @@ Returns the engine state, so a session can keep poking at it afterwards."
                         (setf title-timer 0.0d0)
                         (glfw:set-window-title
                          (live-title engine *live-state* fps))))))
-      (setf *live-audio* (stop-live-audio *live-audio*))
+      (setf *live-audio* (stop-live-audio *live-audio*)
+            *live-charge* nil)
       (when *live-hud* (destroy-hud *live-hud*))
       (when *live-scene* (destroy-scene *live-scene*))
       (setf *live-scene* nil *live-hud* nil)))

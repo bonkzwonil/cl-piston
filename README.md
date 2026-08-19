@@ -231,7 +231,22 @@ either pulls away or stalls; against a **quadratic** load — a fan, a propeller
 a vehicle against drag — every throttle opening has a speed it settles at,
 which is what makes a throttle behave like one. `l` cycles the load.
 
-Next: **M4**, the gas picture — the in-cylinder charge field, the flame kernel
+**M4 — the gas picture. ✅ done.** A coarse scalar field over the section plane
+carries fresh mass, burned mass and temperature; it is advected along the
+Schnürle loop, fed at the transfer port and drained at the exhaust port *where
+those actually are*, and burned inside a kernel at the plug whose radius is the
+heat release rather than an animation of it.
+
+![Fresh charge crossing to the exhaust — the short circuit](docs/images/42-short-circuit.jpg)
+
+The physics is still zero-dimensional, and this is the one place the picture
+claims more than the model knows. What keeps it honest is that after every step
+the field's totals are scaled to the cylinder's and crankcase's actual masses —
+so it can be wrong about *where* the gas is and can never be wrong about how
+much there is or what it is made of. A test asserts that to a part in a
+million.
+
+Next: **M4.1**, the ancillaries and the materials — the in-cylinder charge field, the flame kernel
 at the plug, and volume rendering. The first time you can watch the charge
 short-circuit straight out of the exhaust.
 

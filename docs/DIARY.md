@@ -764,3 +764,98 @@ has a speed at which it settles*. With a light fan the sweep runs 3644, 5724,
 Neither of these replaces M9. Full-throttle over-rev is still the tuned pipe's
 business, and lightening the load still lets the engine run away, which is what
 an unloaded two-stroke does.
+
+---
+
+## M4 — the gas picture
+
+*2026-08-19, taken after M5*
+
+### The field's ceiling was below the gas
+
+The charge field spanned the crankcase floor up to *the crown's height at top
+dead centre*. Which leaves the clearance volume — everything between the crown
+at TDC and the head — outside the field entirely.
+
+So the field had nowhere to put the gas at exactly the moment the gas matters
+most: the whole of compression and combustion happened above its ceiling. It
+took a test asserting that a point two millimetres above the crown's TDC height
+is *cylinder* to notice, and that test had been written to check something else.
+
+### Six passes over the grid, each re-deriving the same thing
+
+The region test — is this cell cylinder, crankcase or metal — evaluates the
+crank-slider. A field step makes six passes over the grid: advect, inject,
+burn, and three inside the renormalisation. At 56 × 104 cells that is thirty-
+five thousand crank-slider evaluations per step.
+
+Caching the mask once per step is the obvious fix. The less obvious one was
+that the field was being stepped **once per simulation step** rather than once
+per frame — §5.4 has said "advected each frame" since the concept was written,
+and it means it: 200 kHz of physics against 60 Hz of picture. The first test
+run simply never finished.
+
+### The same wrap bug as M3's, in the opposite direction
+
+`burn-elapsed` returns nearly 2π before a burn begins. That is deliberate: to a
+*rate* it reads as "not yet", because anything past the window returns zero.
+
+To a *fraction* it reads as "finished", and returns 1.0.
+
+So throughout the ignition delay — the gap between the spark and appreciable
+heat release — anything asking `wiebe` directly was told the charge had
+entirely burned. The physics never noticed, because the first law uses the
+rate. The flame noticed at once: it appeared at full size the instant the plug
+fired, then collapsed to nothing when combustion actually started.
+
+`burn-fraction` distinguishes the two cases. What is worth keeping from this is
+narrower than "be careful with angles": **a wrapped coordinate encodes "before"
+and "long after" as the same number, and whether that is safe depends entirely
+on what you ask it.** The rate was safe. The fraction was not.
+
+### The picture showed perfect scavenging, which the model does not claim
+
+With the loop template running, no fresh charge ever reached the exhaust port.
+The picture showed textbook displacement scavenging — and §3.8 was
+simultaneously reporting a trapping efficiency of 0.59, which is to say that
+two fifths of everything delivered goes straight out of the pipe.
+
+The picture and the model had parted company, which is precisely the failure
+§5.4 exists to prevent, and the renormalisation could not catch it: totals were
+right, arrangement was wrong.
+
+The fix follows §5.4's own rule — the model owns the physics, the field
+distributes it. `σ` of the incoming charge is injected on its way across to the
+exhaust rather than at the transfer, so the ribbon is *placed* rather than
+hoped for. Which is the honest way round: a template is not a solver, and
+asking it to reproduce a coefficient it was never given is asking it to be one.
+
+Then it was placed too well — hard against the port, making the gas there 99%
+fresh while the cylinder was 13% fresh. Spread into a stream that mixes as it
+crosses, it lands at 0.83 against the cylinder's 0.71 mid-scavenge, which is a
+relationship rather than a coincidence. The test asserts the relationship.
+
+### A sink that removed the right amount emptied the picture
+
+The exhaust sink originally removed the full mass the model said had left,
+concentrated in a blob a third of a bore across. That is up to a fifth of the
+cylinder's contents per frame, in a small neighbourhood — so it emptied it
+completely, and renormalisation then scaled the *remaining* cells back up to
+the right total. The region around the exhaust port stayed permanently blank: a
+hole in the picture exactly where the most interesting thing happens.
+
+The sink's job is not mass balance. Renormalisation owns that. Its job is to
+*bias* the field — to say that gas near the port is on its way out — so a
+bounded fraction is the right amount and a full accounting is the wrong one.
+
+Recorded because it is a general shape: when one mechanism guarantees a
+quantity, a second mechanism enforcing the same quantity does not make it
+doubly right, it makes it fight.
+
+### Setting a uniform on a program that is not current
+
+`glUniformMatrix4fv` failed with GL_INVALID_OPERATION on a matrix that was
+perfectly valid. The uniforms for the gas program were being set before
+`use-program` — so they went to whichever program happened to be bound, and the
+error surfaced at the call that checked next rather than the one that caused
+it.

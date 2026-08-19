@@ -51,6 +51,7 @@
                (:file "shaders")
                (:file "scene")
                ;; The flat section on the front of the README (§5.1).
+               (:file "charge")
                (:file "hud")
                (:file "poster"))
   :in-order-to ((test-op (test-op "cl-piston/render-test"))))

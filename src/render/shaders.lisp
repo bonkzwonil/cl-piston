@@ -180,3 +180,88 @@ void main() {
     frag = vec4(c, 1.0);
 }
 ")
+
+;;; --------------------------------------------------------------------
+;;; The gas (§5.4)
+;;; --------------------------------------------------------------------
+;;;
+;;; Drawn on the section plane, which is where it can be seen.  The field
+;;; is two-dimensional and lives in z = 0 — the same plane §5.3 cuts on —
+;;; so the natural way to show it is to paint it onto the cut, blended
+;;; over the metal behind.
+;;;
+;;; That is a section, not a volume render, and §5.4 records the
+;;; difference.  With the engine whole there is nothing to see through and
+;;; the gas is not drawn at all.
+
+(defparameter *gas-vertex-glsl* "#version 450 core
+layout(location = 0) in vec2 a_pos;      // world x, y on the section plane
+uniform mat4 u_viewproj;
+uniform vec4 u_bounds;                   // x0 y0 x1 y1 of the field
+uniform float u_z;
+out vec2 v_uv;
+out vec3 v_world;
+void main() {
+    v_uv = (a_pos - u_bounds.xy) / (u_bounds.zw - u_bounds.xy);
+    v_world = vec3(a_pos, u_z);
+    gl_Position = u_viewproj * vec4(v_world, 1.0);
+}
+")
+
+(defparameter *gas-fragment-glsl* "#version 450 core
+in vec2 v_uv;
+in vec3 v_world;
+out vec4 frag;
+
+uniform sampler2D u_field;   // r: fresh, g: burned, b: temperature, a: region
+uniform float u_peak;        // heaviest cell, for normalising opacity
+uniform vec2 u_plug;         // where the electrode is, world x/y
+uniform float u_flame;       // kernel radius, metres.  0 when not burning.
+
+void main() {
+    vec4 c = texture(u_field, v_uv);
+    float fresh = c.r, burned = c.g, temp = c.b, region = c.a;
+    if (region < 0.5) discard;               // metal, or outside the engine
+
+    // The crankcase is drawn far more faintly than the cylinder, and that
+    // is honesty rather than art direction.  A 0D crankcase has exactly
+    // one composition and one temperature: there is no structure in it to
+    // show, and drawing it at full strength both invents detail the model
+    // does not have and hides the mechanism, which is the thing actually
+    // worth looking at down there.
+    float region_alpha = (region > 1.5) ? 0.22 : 1.0;
+
+    float total = fresh + burned;
+    if (total <= 0.0) discard;
+    float frac = burned / max(total, 1e-30);  // 0 fresh, 1 burned
+
+    // §5.4's palette, and it is doing work rather than decoration.  Fresh
+    // charge cool and faintly blue; burned products hot orange fading down
+    // to soot as they cool.  The two have to be separable at a glance,
+    // because the entire point of the picture is watching one push the
+    // other out -- and watching some of the first leave with it.
+    vec3 cool = vec3(0.36, 0.62, 0.92);
+    float heat = clamp((temp - 500.0) / 1800.0, 0.0, 1.0);
+    vec3 hot = mix(vec3(0.30, 0.26, 0.24),    // cooled products, soot
+                   vec3(1.00, 0.52, 0.12),    // hot products
+                   heat);
+    vec3 col = mix(cool, hot, frac);
+
+    // Opacity from density.  Square-rooted: a linear ramp against a peak
+    // that changes by two orders of magnitude across a cycle leaves the
+    // scavenging period nearly invisible, which is the period worth
+    // seeing.
+    float a = sqrt(clamp(total / max(u_peak, 1e-30), 0.0, 1.0))
+             * 0.90 * region_alpha;
+
+    // The flame (§5.5), added rather than mixed: it is a light source.
+    if (u_flame > 0.0) {
+        float d = length(v_world.xy - u_plug);
+        float f = 1.0 - smoothstep(0.65 * u_flame, 1.05 * u_flame, d);
+        col += vec3(1.00, 0.72, 0.34) * f * 1.6;
+        a = max(a, f * 0.92);
+    }
+
+    frag = vec4(col, a);
+}
+")

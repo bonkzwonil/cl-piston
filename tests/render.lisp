@@ -557,3 +557,202 @@ simulation that could drift from the first."
     ;; cracked — the blowdown window of §3.1, as a readout
     (is (string/= "SHUT" (funcall find "EXHAUST")))
     (is (string= "SHUT" (funcall find "INLET")))))
+
+;;; ------------------------------------------------- §5.4 the charge field
+;;;
+;;; No GL needed: the field is an array of numbers until somebody draws
+;;; it, and everything that matters about it is checkable here.
+
+(defun field-region-totals (f region)
+  "(values fresh burned) summed over one region."
+  (let ((fr 0d0) (bu 0d0))
+    (dotimes (j (pist:charge-field-ny f) (values fr bu))
+      (dotimes (i (pist:charge-field-nx f))
+        (when (= region (pist:cell-region f i j))
+          (let ((k (+ i (* j (pist:charge-field-nx f)))))
+            (incf fr (aref (pist:charge-field-fresh f) k))
+            (incf bu (aref (pist:charge-field-burned f) k))))))))
+
+(defun run-with-field (&key (rpm 5000) (throttle 0.9d0) (settle 0.3d0)
+                            (ticks 0) (field-dt 2.5d-4))
+  "Settle the engine, seed a field, and tick both.  Returns (f e s)."
+  (let* ((e (pist:make-engine))
+         (s (pist:make-state :engine e :rpm rpm))
+         (f (pist:make-charge-field e)))
+    (pist:run-engine! e s settle :controls (list :throttle throttle))
+    (pist:charge-seed f e s)
+    (dotimes (i ticks)
+      (pist:run-engine! e s field-dt :controls (list :throttle throttle))
+      (pist:charge-step f e s field-dt :throttle throttle))
+    (values f e s)))
+
+(test the-field-never-disagrees-with-the-model
+  "**§5.4's guardrail, and the whole reason the picture is allowed to
+exist.**  The field distributes gas; it does not own any.  After every
+step its totals are scaled to the model's actual masses, so it can be
+wrong about *where* the charge is and can never be wrong about how much
+there is or what it is made of.
+
+If this test fails, the picture has become a second simulation."
+  (multiple-value-bind (f e s) (run-with-field :ticks 600)
+    (declare (ignore e))
+    (multiple-value-bind (fr bu) (field-region-totals f pist:+region-cylinder+)
+      (is-about (pist:state-cyl-fresh s) fr
+                (max 1d-15 (* 1d-6 (pist:state-cyl-fresh s))))
+      (is-about (pist:state-cyl-burned s) bu
+                (max 1d-15 (* 1d-6 (pist:state-cyl-burned s)))))
+    (multiple-value-bind (fr bu) (field-region-totals f pist:+region-crankcase+)
+      (is-about (pist:state-case-fresh s) fr
+                (max 1d-15 (* 1d-6 (pist:state-case-fresh s))))
+      (is-about (pist:state-case-burned s) bu
+                (max 1d-15 (* 1d-6 (pist:state-case-burned s)))))))
+
+(test the-regions-follow-the-piston
+  "The piston sweeps through the field twice a revolution, so which cells
+are gas is not a static property of the grid."
+  (let* ((e (pist:make-engine))
+         (f (pist:make-charge-field e))
+         (r (* 0.5d0 (pist:engine-bore e))))
+    (flet ((at (theta x y)
+             (pist:update-charge-regions f e theta)
+             ;; nearest cell
+             (let* ((nx (pist:charge-field-nx f)) (ny (pist:charge-field-ny f))
+                    (bi 0) (bj 0) (bd 1d9))
+               (dotimes (j ny) (dotimes (i nx)
+                 (let ((d (+ (expt (- (pist:cf-cell-x f i) x) 2)
+                             (expt (- (pist:cf-cell-y f j) y) 2))))
+                   (when (< d bd) (setf bd d bi i bj j)))))
+               (pist:cell-region f bi bj))))
+      ;; At TDC the gas is the clearance volume — *above* the crown's TDC
+      ;; height, between it and the head.  The field's first version
+      ;; stopped at the crown and so had nowhere to put it.
+      (is (= pist:+region-cylinder+
+             (at 0d0 0d0 (+ (pist:crown-tdc-height e) 0.002d0))))
+      ;; and at BDC the same place is still cylinder, with far more below it
+      (is (= pist:+region-cylinder+
+             (at pi 0d0 (+ (pist:crown-tdc-height e) 0.002d0))))
+      ;; two millimetres *below* the crown at TDC is the piston itself
+      (is (= pist:+region-solid+
+             (at 0d0 0d0 (- (pist:crown-tdc-height e) 0.006d0))))
+      ;; and outside the bore, above the deck, is metal too
+      (is (= pist:+region-solid+ (at pi (* 1.3d0 r) (pist:crown-tdc-height e)))))))
+
+(test scavenging-shows-fresh-charge-arriving-on-the-transfer-side
+  "**What M4 is for.**  The model knows how much fresh charge crossed the
+transfer port; it cannot know that the transfer and the exhaust are on
+opposite sides of the bore.  Putting the source and the sink where they
+really are is what turns §3.8's coefficients into something you can
+watch — so the test is that, mid-scavenge, the fresh charge is *not*
+evenly spread: it is on the transfer side, with burned gas ahead of it on
+the exhaust side."
+  ;; wind to mid-scavenge, around 220° after top dead centre
+  (multiple-value-bind (f e s) (run-with-field :settle 0.3d0)
+    (let ((throttle 0.9d0) (dt 2.5d-4))
+      (loop repeat 20000
+            until (let ((d (/ (* 180 (pist:engine-state-theta s)) pi)))
+                    (and (> d 215d0) (< d 232d0)))
+            do (pist:run-engine! e s dt :controls (list :throttle throttle))
+               (pist:charge-step f e s dt :throttle throttle))
+      ;; fresh mass on each side of the bore, in the cylinder only
+      (let ((left 0d0) (right 0d0))
+        (dotimes (j (pist:charge-field-ny f))
+          (dotimes (i (pist:charge-field-nx f))
+            (when (= pist:+region-cylinder+ (pist:cell-region f i j))
+              (let ((v (aref (pist:charge-field-fresh f)
+                             (+ i (* j (pist:charge-field-nx f))))))
+                (if (< (pist:cf-cell-x f i) 0d0) (incf left v) (incf right v))))))
+        (is-true (> (+ left right) 0d0) "no fresh charge in the cylinder at all")
+        (is-true (> left (* 1.5d0 right))
+                 "fresh charge is spread evenly (~,3e left, ~,3e right) — the ~
+                  loop is not carrying it" left right)))))
+
+(test the-flame-is-the-heat-release
+  "§5.5.  The kernel's radius comes from integrating the Wiebe burned mass
+fraction into a volume, so it cannot be out of step with the combustion —
+it *is* the combustion.
+
+Also a regression.  Between the spark and the start of heat release there
+is an ignition delay (§3.5), and through it the flame must not exist yet.
+It did: BURN-ELAPSED returns nearly 2π before the burn begins, which reads
+as `not yet` to a rate and as `finished` to a fraction, so WIEBE reported
+the charge fully burned and the kernel appeared at full size the instant
+the plug fired — then collapsed to nothing when combustion actually
+started.  The physics never saw it, because the first law uses the rate."
+  (let* ((e (pist:make-engine))
+         (s (pist:make-state :engine e :rpm 6000)))
+    (is (= 0d0 (pist:flame-radius e s)) "a stopped engine has a flame")
+    (pist:run-engine! e s 0.3d0 :controls '(:throttle 0.9d0))
+    ;; wind to the spark
+    (loop repeat 400000 until (pist:engine-state-burning s)
+          do (pist:run-engine! e s 2d-6 :controls '(:throttle 0.9d0)))
+    (is-true (pist:engine-state-burning s) "it never lit")
+    ;; through the ignition delay there is a spark but no flame
+    (is (= 0d0 (pist:flame-radius e s))
+        "the kernel exists during the ignition delay")
+    (is (= 0d0 (pist:burn-fraction e s)))
+    ;; then it grows, and keeps growing
+    (loop repeat 200000 until (> (pist:flame-radius e s) 0d0)
+          do (pist:run-engine! e s 2d-6 :controls '(:throttle 0.9d0)))
+    (let ((early (pist:flame-radius e s)))
+      (is-true (> early 0d0))
+      (pist:run-engine! e s 3d-5 :controls '(:throttle 0.9d0))
+      (let ((later (pist:flame-radius e s)))
+        (is-true (> later early)
+                 "the kernel did not grow: ~,4f then ~,4f mm"
+                 (* 1d3 early) (* 1d3 later))
+        ;; and never larger than the engine it is inside
+        (is-true (< later (pist:engine-bore e)))))))
+
+(test the-short-circuit-is-visible-at-the-exhaust-port
+  "**M4's acceptance criterion.**  §5.4 calls a ribbon of fresh mixture
+going straight out of the exhaust the single most valuable thing in the
+whole picture, because it is the thing a diagram cannot show.
+
+It is also the thing the field got wrong twice.  The loop template on its
+own carried every incoming parcel round the cylinder and showed *perfect*
+displacement — no fresh charge at the exhaust at all — while the model was
+reporting a trapping efficiency of 0.59, which is two fifths of the
+delivered charge going out of the pipe.  Placed hard against the port
+instead, it made the gas there 99% fresh while the cylinder was 13% fresh,
+which is as implausible the other way.
+
+So the test is a *relationship*, not a number: mid-scavenge there must be
+real fresh charge at the exhaust, and its concentration must be in the
+same neighbourhood as the cylinder's own."
+  (multiple-value-bind (f e s) (run-with-field :settle 0.3d0)
+    (let ((throttle 0.9d0) (dt 2.5d-4)
+          (p (pist:port-of (pist:make-engine) :exhaust)))
+      (loop repeat 20000
+            until (let ((d (/ (* 180 (pist:engine-state-theta s)) pi)))
+                    (and (> d 175d0) (< d 200d0)))
+            do (pist:run-engine! e s dt :controls (list :throttle throttle))
+               (pist:charge-step f e s dt :throttle throttle))
+      (let* ((ex-x (* 0.75d0 0.5d0 (pist:engine-bore e)))
+             (ex-y (- (pist:port-window-top e p)
+                      (* 0.5d0 (pist:port-height p))))
+             (r (* 0.22d0 (pist:engine-bore e)))
+             (fr 0d0) (bu 0d0))
+        (dotimes (j (pist:charge-field-ny f))
+          (dotimes (i (pist:charge-field-nx f))
+            (when (= pist:+region-cylinder+ (pist:cell-region f i j))
+              (when (< (+ (expt (- (pist:cf-cell-x f i) ex-x) 2)
+                          (expt (- (pist:cf-cell-y f j) ex-y) 2))
+                       (* r r))
+                (let ((k (+ i (* j (pist:charge-field-nx f)))))
+                  (incf fr (aref (pist:charge-field-fresh f) k))
+                  (incf bu (aref (pist:charge-field-burned f) k)))))))
+        (let ((share (/ fr (max 1d-30 (+ fr bu))))
+              (cyl (/ (pist:state-cyl-fresh s)
+                      (max 1d-30 (+ (pist:state-cyl-fresh s)
+                                    (pist:state-cyl-burned s))))))
+          (is-true (> (+ fr bu) 0d0) "there is no gas at the exhaust port")
+          (is-true (> share 0.10d0)
+                   "only ~,3f of the gas at the exhaust is fresh — the ~
+                    short circuit is invisible" share)
+          (is-true (< share 0.99d0)
+                   "~,3f of the gas at the exhaust is fresh, which is more ~
+                    short circuit than the model has" share)
+          ;; and in the same neighbourhood as the cylinder's own fraction
+          (is-true (< (abs (- share cyl)) 0.45d0)
+                   "port ~,3f against cylinder ~,3f — the picture and the ~
+                    model have parted company" share cyl))))))
