@@ -100,6 +100,11 @@
    #:make-engine-scene #:destroy-scene #:upload-mesh #:draw-engine
    #:render-engine-png #:*materials* #:render-gallery #:*gallery-directory* #:headless-frame
    #:draw-poster #:render-poster
+   ;; render/hud — screen-space overlay (§5.7)
+   #:hud #:make-hud #:destroy-hud #:hud-reset #:hud-quad #:hud-text
+   #:hud-bar #:hud-draw #:hud-panel #:hud-panel-size
+   #:build-font #:*font-3x5*
+   #:draw-engine-hud #:engine-hud-rows #:port-readout #:*engine-keys*
    ;; live/window — the interactive view (§8), system cl-piston/live
    #:run-live #:live-demo #:*live-speed* #:*live-paused* #:*live-section*
 

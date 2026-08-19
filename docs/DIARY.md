@@ -345,6 +345,47 @@ that was working correctly. Measuring first, then setting the bound at 2%, is
 the difference between a test that guards the property and a test that guards
 somebody's guess about it.
 
+### A carried-over file was correct in a 2D project and wrong in a 3D one
+
+`render/hud.lisp` is antsim's, near enough verbatim: the 3×5 font, the
+instanced-quad shader, the persistent-mapped buffer. It worked there for
+years. Here the panels drew their boxes and **not one glyph**.
+
+antsim renders in two dimensions and never enables `GL_DEPTH_TEST`, so its
+HUD never had to think about depth. `draw-engine` leaves it on. Every HUD
+quad is emitted at z = 0 — depth 0.5 — so a panel's *background* passes the
+test against a cleared buffer and writes 0.5, and then every glyph placed
+on top of it, at exactly that depth, fails `GL_LESS` and disappears.
+
+The symptom is what makes it worth recording. Text outside a panel drew
+fine, because there was nothing under it writing depth. So the evidence was
+"the boxes work, the writing does not, and loose text works" — which points
+at the glyph path, the font upload, the SSBO binding, anything but the
+depth buffer. Rendering the HUD alone, with no engine behind it, was what
+settled it: in isolation everything worked, so the fault was in state the
+engine pass left behind rather than in the HUD at all.
+
+The lesson generalises past this bug: **when carrying working code between
+projects, the risk is not the code, it is the ambient state the code
+silently assumed.** `hud-draw` now saves, clears and restores the depth
+test itself, which is what an overlay should have done from the start.
+
+### Reading a frame back leaves the wrong framebuffer bound
+
+Found immediately afterwards, while writing the test for the above.
+`read-offscreen` resolves the multisample target into the readable one and
+leaves the *resolve* framebuffer bound. Anything drawn after it therefore
+goes somewhere that the next resolve will overwrite.
+
+The test drew the engine, read the frame, drew the HUD and read again — and
+measured that the HUD had changed exactly 0.0% of the picture. Which was
+true: it had been drawn into a buffer that was then blitted over.
+
+Nothing in the project hits this outside a test, because the real paths
+draw and then capture once. It is recorded because "read it back halfway
+through building the frame" is a natural thing to want to do, and the
+failure is silent.
+
 ### The gallery is ten times bigger on disk than it needs to be
 
 `render/png.lisp` emits **stored** deflate blocks — a valid zlib stream that

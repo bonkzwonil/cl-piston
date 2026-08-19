@@ -809,6 +809,46 @@ context from a **skip** into a **failure** — because the alternative is a
 container with no EGL driver passing the render job having drawn nothing, and
 a green result nobody looks at twice is worse than a red one.
 
+### 5.9 What it is made of, and what is not on it yet
+
+Two deliberate omissions, recorded here so they read as decisions rather
+than as oversights.
+
+**Everything is grey.** One albedo per part, no textures, no metalness or
+roughness. The engine is aluminium and steel and pretending otherwise
+would be the first lie the picture told, so legibility comes from the rim
+term in the fragment shader and from the section, not from colouring parts
+to tell them apart. That is the right *starting* point and not the right
+finishing one: sand-cast aluminium, machined aluminium, forged piston
+alloy, hardened steel and a ceramic insulator do not look alike, and a
+viewer who cannot tell the case from the barrel is missing information the
+engine is actually carrying.
+
+**Nothing is bolted to it.** There is a plug boss but no plug, an inlet
+port but no carburettor and no fuel line, an exhaust port but no stub or
+pipe, a flywheel but no magneto. This is not abstraction — the engine is
+*modelled* as though they were there — but it is a gap, and three of the
+four are attachment points for physics that arrives later:
+
+| Missing part | What later needs it |
+|---|---|
+| Spark plug, with its gap in the right place | §5.5's flame kernel starts at the electrode, not at the chamber centre |
+| Carburettor, throttle slide, fuel line | §3.7's throttle is a discharge-coefficient multiplier with no visible cause; §8.2's slider should be seen to move something |
+| Exhaust stub | M9's expansion chamber bolts to it, and its length is part of the tuned system |
+| Magneto and coil | Ignition timing (§3.5) is a slider with nothing to point at |
+
+So they are geometry with a job, not decoration, and they belong in the
+parameter block like everything else.
+
+**M4.1 is where both of these land**, and the placement is the argument.
+Doing the materials before the gas of §5.4 would mean designing a lighting
+model for a scene that is about to acquire a large, moving, self-luminous
+volume in the middle of it — and then designing it again. Ambient
+occlusion is the single biggest legibility win available on a machine of
+nested cylinders, and it interacts directly with a glowing chamber. The
+plug's *position* is needed at M4 for the flame to start in the right
+place; the plug's *model* is not.
+
 ---
 
 ## 6. The exhaust plume — a real fluid, not a particle trick
@@ -1257,6 +1297,28 @@ and it is checked headless.**
 template, volume raymarching, the flame kernel. *Ends when* short-circuit loss
 is visible as a ribbon out of the exhaust port and the displacement-to-mixing
 transition can be watched happening.
+
+**M4.1 — the ancillaries, and what things are made of.** Interleaved
+rather than planned, and scheduled *after* M4 for the reason §5.9 gives:
+the lighting has to be designed once, with the glowing gas already in the
+scene, rather than twice.
+
+Two halves. The **ancillaries** of §5.9's table — spark plug with its gap
+where the flame will start, carburettor with a throttle slide that visibly
+moves, fuel line, exhaust stub for M9's pipe to bolt to, magneto. All
+generated from the parameter block, all positioned by numbers the physics
+already uses.
+
+And the **materials**: per-part roughness and metalness instead of one
+albedo, so sand-cast aluminium, machined aluminium, forged piston alloy,
+steel and ceramic read as different substances; an environment term so
+metal reflects something rather than nothing; and screen-space ambient
+occlusion, which on a scene of nested cylinders does more for legibility
+than any other single addition available.
+
+*Ends when* a viewer can tell the castings from the machined surfaces
+without being told, and the throttle slider has something visible on the
+other end of it.
 
 **M5 — first light on sound.** `cl-piston/audio` end to end: the §7.1 monopole
 radiation from exhaust and intake port flow, the §7.4 step-rate floor and

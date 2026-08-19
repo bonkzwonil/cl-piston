@@ -116,6 +116,16 @@ There is no combustion yet, so the engine only turns while you drive it: hold
 the up arrow and watch it spin up, let go and watch the flywheel carry it down
 against §3.9's friction.
 
+![The live window: a telemetry panel and the key legend over the sectioned engine](docs/images/16-live.jpg)
+
+The window carries two panels drawn in a 3×5 bitmap font with no font
+dependency — telemetry on the left, the key legend under it. Every number is
+read from the model on the spot rather than accumulated by the window; a HUD
+with its own running totals would be a second, quieter simulation able to
+disagree with the first. In the frame above the crank is at 120° after top
+dead centre, the exhaust is 64% open and the transfer has just cracked at 1%:
+that gap is the blowdown window of §3.1, as a readout.
+
 Verified on this machine:
 
 | | |

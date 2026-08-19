@@ -241,6 +241,7 @@ building the renderer before the thermodynamics."
                           "mid-stroke, the rod at its most oblique")
                     (list "15-whole" 0.9d0 nil
                           "the engine, uncut"))))
+
         (ensure-directories-exist directory)
         (dolist (shot shots)
           (destructuring-bind (name theta section caption) shot
@@ -249,7 +250,33 @@ building the renderer before the thermodynamics."
                                       :width width :height height
                                       :section section)
               (format t "~&~a  ~a~%" (namestring path) caption))))
-        (length shots))))))
+        ;; And the live view, HUD and all, so the README can show what the
+        ;; window looks like without anyone taking a screenshot — which
+        ;; would be the one picture in the documentation able to drift
+        ;; away from the program that made it.
+        (let ((path (merge-pathnames "16-live.png" directory)))
+          (with-offscreen (o width height)
+            (let ((sc (make-engine-scene engine))
+                  (h (make-hud))
+                  (st (make-state :rpm 2400 :theta 2.1d0)))
+              (unwind-protect
+                   (let ((cam (frame-engine-camera engine :width width
+                                                          :height height)))
+                     (bind-offscreen o)
+                     (gl:clear-color 0.03 0.033 0.04 1.0)
+                     (gl:clear :color-buffer-bit :depth-buffer-bit)
+                     (draw-engine sc engine (engine-state-theta st) cam
+                                  :section 0.0d0)
+                     (draw-engine-hud h engine st width height
+                                      :fps 60.0 :speed 0.25 :section 0.0d0
+                                      :drive t)
+                     (gl:finish)
+                     (capture-offscreen o path)
+                     (format t "~&~a  the window, telemetry and keys~%"
+                             (namestring path)))
+                (destroy-hud h)
+                (destroy-scene sc)))))
+        (1+ (length shots)))))))
 
 (defun headless-frame (&key (path #p"out/m2-frame.png") (engine *engine*)
                             (theta 0.9d0) (width 1000) (height 750)

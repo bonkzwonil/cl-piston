@@ -477,3 +477,83 @@ reader of the README rather than by the suite."
                       (copy-seq (pist:read-offscreen o)))))
         (is-true (> (fraction-differing a b) 0.02)
                  "the poster does not move with the crank")))))
+
+;;; ------------------------------------------------------- §5.7 the HUD
+
+(test the-hud-panels-draw-their-text
+  "**The test the HUD's own bug earned.**  A panel is a background quad
+with glyphs on top of it, and the first version drew the background and
+lost every glyph — because the overlay inherited depth testing from
+DRAW-ENGINE, the background wrote depth 0.5, and the text sat at exactly
+that depth and failed GL_LESS.
+
+The box appeared and the text did not, which points nowhere near the
+depth buffer.  So the check is specific: draw a panel over a frame the
+engine has already been drawn into, and require substantially more
+coverage than the background alone would give."
+  (with-gl-or-skip (c :width 360 :height 300)
+    (pist:with-offscreen (o 360 300)
+      (let ((s (pist:make-engine-scene))
+            (h (pist:make-hud))
+            (st (pist:make-state :rpm 2400 :theta 2.1d0)))
+        (unwind-protect
+             (progn
+               (pist:bind-offscreen o)
+               (gl:clear-color 0.0 0.0 0.0 1.0)
+               (gl:clear :color-buffer-bit :depth-buffer-bit)
+               ;; the engine first, so depth testing is on when the HUD runs
+               (pist:draw-engine s pist:*engine* 2.1d0
+                                 (pist:frame-engine-camera pist:*engine*
+                                                           :width 360 :height 300)
+                                 :section 0.0d0)
+               (let ((without (copy-seq (pist:read-offscreen o))))
+                 ;; READ-OFFSCREEN resolves the multisample target and
+                 ;; leaves the *resolve* framebuffer bound, so anything
+                 ;; drawn after it goes to the wrong buffer and is
+                 ;; overwritten by the next resolve.  Re-bind before
+                 ;; drawing again.  Cost this test a run to find, and it
+                 ;; would cost the same anywhere else that reads a frame
+                 ;; back mid-way through building it.
+                 (pist:bind-offscreen o)
+                 (pist:draw-engine-hud h pist:*engine* st 360 300
+                                       :fps 60.0 :speed 0.25 :section 0.0d0)
+                 (gl:finish)
+                 (let* ((with (pist:read-offscreen o))
+                        (changed (fraction-differing without with)))
+                   ;; The two panels cover perhaps a fifth of a 360x300
+                   ;; frame; if only their backgrounds landed it would be
+                   ;; that fifth at a uniform value.  Requiring a large
+                   ;; change is what distinguishes "a box appeared" from
+                   ;; "a box with writing in it appeared".
+                   (is-true (> changed 0.10)
+                            "the HUD changed only ~,1f% of the frame"
+                            (* 100 changed))
+                   ;; and the glyphs must be brighter than the panel they
+                   ;; sit on, which a depth-failed glyph never is
+                   (let ((bright (loop for i below (length with)
+                                       count (> (aref with i) 180))))
+                     (is-true (> bright 400)
+                              "only ~d bright pixels — the text is missing"
+                              bright)))))
+          (pist:destroy-hud h)
+          (pist:destroy-scene s))))))
+
+(test the-telemetry-reads-the-model
+  "Every row is computed from the engine on the spot (§2.1).  Spot-checks
+that the readout agrees with the functions it claims to be reporting —
+a HUD that kept its own running totals would be a second, quieter
+simulation that could drift from the first."
+  (let* ((e (pist:make-engine))
+         (st (pist:make-state :rpm 2400 :theta 2.1d0))
+         (rows (pist:engine-hud-rows e st :fps 60.0 :speed 0.25))
+         (find (lambda (label)
+                 (cdr (find-if (lambda (r) (and (consp r) (string= (car r) label)))
+                               rows)))))
+    (is (string= (format nil "~D" (round (pist:state-rpm st)))
+                 (funcall find "RPM")))
+    (is (string= (format nil "~,2F MM" (* 1d3 (pist:piston-descent e 2.1d0)))
+                 (funcall find "DESCENT")))
+    ;; at 120° the exhaust is well open and the transfer has only just
+    ;; cracked — the blowdown window of §3.1, as a readout
+    (is (string/= "SHUT" (funcall find "EXHAUST")))
+    (is (string= "SHUT" (funcall find "INLET")))))

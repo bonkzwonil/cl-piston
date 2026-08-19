@@ -26,6 +26,7 @@
 (defvar *live-state* nil)
 (defvar *live-scene* nil)
 (defvar *live-camera* nil)
+(defvar *live-hud* nil)
 (defvar *live-paused* nil)
 (defvar *live-speed* 0.25d0
   "Simulated seconds per real second.
@@ -129,20 +130,6 @@ rather than a number typed in.")
                         (/ dx (float (camera-width *live-camera*) 1.0d0))
                         (/ dy (float (camera-height *live-camera*) 1.0d0)))))))
 
-(defparameter *live-keys*
-  '("left drag    orbit"
-    "right drag   pan"
-    "wheel        zoom"
-    "up / down    drive / brake  (there is no combustion yet)"
-    "space        pause"
-    "+ / -        time compression"
-    "s            section on/off"
-    ", / .        move the section plane"
-    "r            back to TDC, stopped"
-    "home         frame the engine"
-    "h / ?        this list"
-    "q / escape   quit"))
-
 (defun live-title (e s fps)
   (format nil "cl-piston — ~,0f rpm · ~,1f° ATDC · ~,3fx · ~,0f fps~@[ · paused~]"
           (state-rpm s) (/ (* 180 (engine-state-theta s)) pi)
@@ -170,8 +157,7 @@ Returns the engine state, so a session can keep poking at it afterwards."
       (error "GL reports no version string — the libGL trap (§5.8). ~
               Run under: guix shell glfw nvda@580 -- ..."))
     (format t "~&GL ~a | ~a~%" (gl:get-string :version) (gl:get-string :renderer))
-    (when *live-help*
-      (format t "~&~{  ~a~%~}" *live-keys*))
+    (format t "~&the key legend is drawn in the window; `h` hides it~%")
     (glfw:set-key-callback 'live-key)
     (glfw:set-char-callback 'live-char)
     (glfw:set-scroll-callback 'live-scroll)
@@ -181,6 +167,7 @@ Returns the engine state, so a session can keep poking at it afterwards."
           *live-state* (make-state)
           *live-camera* (frame-engine-camera engine :width width :height height)
           *live-scene* (make-engine-scene engine)
+          *live-hud* (make-hud)
           *live-paused* nil
           *live-drive* nil *live-brake* nil)
     (unwind-protect
@@ -218,6 +205,16 @@ Returns the engine state, so a session can keep poking at it afterwards."
                                    (engine-state-theta *live-state*)
                                    *live-camera*
                                    :section (when *live-section* *live-section-z*))
+                      (draw-engine-hud *live-hud* engine *live-state*
+                                       (camera-width *live-camera*)
+                                       (camera-height *live-camera*)
+                                       :fps fps :speed *live-speed*
+                                       :section (when *live-section*
+                                                  *live-section-z*)
+                                       :paused *live-paused*
+                                       :drive *live-drive*
+                                       :brake *live-brake*
+                                       :keys *live-help*)
                       (glfw:swap-buffers)
                       (glfw:poll-events)
                       (incf title-timer dt)
@@ -225,8 +222,9 @@ Returns the engine state, so a session can keep poking at it afterwards."
                         (setf title-timer 0.0d0)
                         (glfw:set-window-title
                          (live-title engine *live-state* fps))))))
+      (when *live-hud* (destroy-hud *live-hud*))
       (when *live-scene* (destroy-scene *live-scene*))
-      (setf *live-scene* nil)))
+      (setf *live-scene* nil *live-hud* nil)))
   *live-state*)
 
 (defun live-demo (&key (width 1100) (height 820))
