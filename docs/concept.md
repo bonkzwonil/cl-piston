@@ -865,9 +865,28 @@ match the model's actual masses. So the field never invents gas and never
 disagrees with the burned fraction or the trapped mass; it only distributes
 them.
 
-Raymarched in the fragment shader of the volume's bounding geometry. Fresh
-charge cool and faintly blue, burned products hot orange fading down to soot
-grey, opacity from density.
+**Two dimensions, in the section plane, and painted rather than raymarched.**
+The field lives in z = 0 — the plane §5.3 already cuts on — so it is drawn onto
+the cut, blended over the metal behind. With the engine whole there is nothing
+to see through and it is not drawn at all. That is a section, not a volume
+render, and the difference is recorded here rather than left to be discovered.
+
+The choice earns three of the four promises below at a fraction of the cost:
+blowdown, the displacement-to-mixing transition and the short-circuit ribbon
+are all in-plane. It needs no compute shaders, no 3D textures and no
+ping-ponged framebuffers, and it can be advected on the CPU and **tested
+without a GPU**, which the alternatives cannot. What it gives up is the fourth:
+the two transfers sit at ±108° of azimuth and project onto each other at z = 0,
+so the loop rises and turns over but two streams are never seen to *meet*. A
+coarse 3D grid is what that would take.
+
+Fresh charge cool and faintly blue, burned products hot orange fading down to
+soot grey, opacity from density — square-rooted, because a linear ramp against
+a peak that moves two orders of magnitude across a cycle leaves the scavenging
+period nearly invisible. The crankcase is drawn at a fifth of the cylinder's
+opacity: a 0D crankcase has one composition and one temperature, so there is no
+structure in it to show, and drawing it at full strength invented detail the
+model does not have while hiding the mechanism.
 
 What you get to watch, and what makes it worth doing:
 
@@ -882,6 +901,16 @@ What you get to watch, and what makes it worth doing:
   two-stroke smells, why it is thirsty, and why it was legislated off the
   road. It is also the single most valuable thing in the whole picture,
   because it is the thing a diagram cannot show.
+
+  **And it is placed rather than emergent**, which is the honest way round.
+  The loop template on its own carries every incoming parcel around the
+  cylinder and showed perfect displacement — nothing fresh reaching the
+  exhaust at all — while §3.8 was reporting that two fifths of the delivered
+  charge goes out of the pipe. The model owns the physics and the field
+  distributes it: so `σ` of what enters is injected on its way across to the
+  exhaust, and the ribbon between is what you see. A picture that had
+  disagreed with the model about this would have been the exact failure this
+  section exists to prevent.
 
 ### 5.5 The flame is the heat release
 
@@ -1483,10 +1512,21 @@ prerequisite for it. The numbering below is left alone, because a milestone
 number is a name and renaming things to record the order they happened in is
 how a plan stops matching its own history.
 
-**M4 — the gas picture.** The in-cylinder charge field, the advection
-template, volume raymarching, the flame kernel. *Ends when* short-circuit loss
-is visible as a ribbon out of the exhaust port and the displacement-to-mixing
-transition can be watched happening.
+**M4 — the gas picture. ✅ done.** The in-cylinder charge field, the advection
+template, the flame kernel, and the gas drawn on the section plane. *Ends when*
+short-circuit loss is visible as a ribbon out of the exhaust port and the
+displacement-to-mixing transition can be watched happening — both of which it
+does, and both of which are now measured by tests rather than judged by eye.
+
+Verified: render suite 96 checks green on both backends, core 4474, audio 47.
+`make gallery` writes four gas frames — blowdown, the loop, the short circuit,
+and the flame.
+
+**§11's open decision is settled: two dimensions, in the section plane** —
+neither a revolved axial field nor a coarse 3D grid. It earns three of §5.4's
+four promises at a fraction of the cost, needs no compute shaders or 3D
+textures, and can be tested without a GPU. What it gives up is stated in §5.4
+rather than implied.
 
 **M4.1 — the ancillaries, and what things are made of.** Interleaved rather
 than planned, and scheduled *after* M4 for the reason §5.9 gives: the lighting

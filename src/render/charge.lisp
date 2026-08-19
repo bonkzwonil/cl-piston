@@ -360,49 +360,83 @@ something you can watch rather than a coefficient."
          (blob (* 0.30d0 r))
          (kf (state-case-fresh s)) (kb (state-case-burned s))
          (kfrac (burned-fraction kf kb))
-         ;; the transfer window, on the side away from the exhaust
-         (tx (* -0.55d0 r))
-         (ty (+ crown (* 0.5d0 blob)))
          ;; the exhaust window, at its real height
          (ex-x (* 0.75d0 r))
          (ex-y (max crown (- (port-window-top e (port-of e :exhaust))
-                             (* 0.5d0 (port-height (port-of e :exhaust)))))))
+                             (* 0.5d0 (port-height (port-of e :exhaust))))))
+         ;; the transfer window, on the side away from the exhaust
+         (tx (* -0.55d0 r))
+         (ty (+ crown (* 0.5d0 blob))))
     (when (> transfer-in 0.0d0)
-      (let ((m (* transfer-in dt)))
-        (%blob f (charge-field-fresh f) tx ty blob (* m (- 1.0d0 kfrac)))
-        (%blob f (charge-field-burned f) tx ty blob (* m kfrac))
+      (let* ((m (* transfer-in dt))
+             ;; §3.8's short-circuit fraction, placed where it goes.
+             ;;
+             ;; This is the correction that made the picture agree with the
+             ;; model again.  The loop template on its own carries every
+             ;; incoming parcel round the cylinder, so the field showed
+             ;; *perfect* displacement — nothing fresh ever reached the
+             ;; exhaust — while the model was reporting a trapping
+             ;; efficiency of 0.59, which is to say that two fifths of the
+             ;; delivered charge goes straight out of the pipe.
+             ;;
+             ;; §5.4's rule is that the model owns the physics and the
+             ;; field distributes it.  The model says σ of what comes in
+             ;; short-circuits; so σ of what is injected is placed on its
+             ;; way to the exhaust rather than at the transfer, and the
+             ;; ribbon between them is the thing §5.4 calls the single most
+             ;; valuable thing in the whole picture.
+             (sigma (engine-short-circuit e))
+             (looped (* m (- 1.0d0 sigma)))
+             (shorted (* m sigma))
+             ;; Halfway across and spread wide, so it reads as a stream
+             ;; crossing the bore and mixing on the way rather than as a
+             ;; lump appearing at the port.  Placed hard against the
+             ;; exhaust it made the gas there 99% fresh while the cylinder
+             ;; as a whole was 13% fresh, which is as implausible in the
+             ;; other direction as showing no short circuit at all.
+             (sx (+ tx (* 0.50d0 (- ex-x tx))))
+             (sy (+ ty (* 0.50d0 (- ex-y ty)))))
+        (%blob f (charge-field-fresh f) sx sy (* 1.5d0 blob)
+               (* shorted (- 1.0d0 kfrac)))
+        (%blob f (charge-field-burned f) sx sy (* 1.5d0 blob)
+               (* shorted kfrac))
+        (%blob f (charge-field-fresh f) tx ty blob (* looped (- 1.0d0 kfrac)))
+        (%blob f (charge-field-burned f) tx ty blob (* looped kfrac))
         ;; incoming charge is cool, and that is visible: it is the cold
         ;; front pushing the hot gas out ahead of it
         (%blob f (charge-field-temp f) tx ty blob
                (* -40.0d0 (min 1.0d0 (* 4.0d3 m))))))
     (when (> exhaust-out 0.0d0)
-      ;; Remove in proportion to what is *locally* there, so what leaves
-      ;; is whatever has arrived at the port — which is exactly how a
-      ;; ribbon of short-circuited fresh charge gets out.
+      ;; Deplete around the port in proportion to what is *locally* there,
+      ;; so what leaves is whatever has arrived — which is how a ribbon of
+      ;; short-circuited fresh charge gets out.
+      ;;
+      ;; **Bounded**, and that is the whole subtlety.  The first version
+      ;; removed the full mass the model says left, concentrated in a blob
+      ;; a third of a bore across — up to a fifth of the cylinder's
+      ;; contents per frame in a small neighbourhood — which emptied it
+      ;; completely.  Renormalisation then scaled the *remaining* cells
+      ;; back up to the right total, so the region around the exhaust port
+      ;; stayed permanently blank: a hole in the picture exactly where the
+      ;; most interesting thing happens.
+      ;;
+      ;; The sink's job here is not mass balance.  Renormalisation owns
+      ;; that.  Its job is to *bias* the field — to say that gas near the
+      ;; port is on its way out — so a bounded fraction is the right
+      ;; amount and a full accounting is the wrong one.
       (let* ((nx (charge-field-nx f)) (ny (charge-field-ny f))
              (fr (charge-field-fresh f)) (bu (charge-field-burned f))
-             (m (* exhaust-out dt))
-             (weight 0.0d0))
+             (cyl (max 1.0d-18 (+ (state-cyl-fresh s) (state-cyl-burned s))))
+             (frac (clampd (/ (* exhaust-out dt) cyl) 0.0d0 0.35d0)))
         (declare (type fixnum nx ny))
         (dotimes (j ny)
           (dotimes (i nx)
-            (let* ((dx (- (cf-cell-x f i) ex-x)) (dy (- (cf-cell-y f j) ex-y))
-                   (r2 (/ (+ (* dx dx) (* dy dy)) (* blob blob))))
-              (when (< r2 6.0d0)
-                (let ((k (+ i (* j nx))))
-                  (incf weight (* (exp (- r2)) (+ (aref fr k) (aref bu k)))))))))
-        (when (> weight 1.0d-15)
-          (dotimes (j ny)
-            (dotimes (i nx)
+            (when (= +region-cylinder+ (cell-region f i j))
               (let* ((dx (- (cf-cell-x f i) ex-x)) (dy (- (cf-cell-y f j) ex-y))
                      (r2 (/ (+ (* dx dx) (* dy dy)) (* blob blob))))
                 (when (< r2 6.0d0)
                   (let* ((k (+ i (* j nx)))
-                         (share (/ (* (exp (- r2)) (+ (aref fr k) (aref bu k)))
-                                   weight))
-                         (take (min 1.0d0 (/ (* m share)
-                                             (max 1.0d-18
-                                                  (+ (aref fr k) (aref bu k)))))))
+                         (take (* frac (exp (- r2)))))
                     (decf (aref fr k) (* take (aref fr k)))
                     (decf (aref bu k) (* take (aref bu k)))))))))))))
 

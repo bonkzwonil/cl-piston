@@ -385,6 +385,42 @@ building the renderer before the thermodynamics."
                                       :width width :height height
                                       :section section)
               (format t "~&~a  ~a~%" (namestring path) caption))))
+        ;; The gas (§5.4).  Four moments, chosen because each is one of
+        ;; §5.4's promises: the blowdown pulse leaving while the transfers
+        ;; are still shut, the loop carrying fresh charge up the far wall,
+        ;; the short-circuit ribbon crossing to the exhaust, and the flame.
+        (with-offscreen (o width height)
+          (let ((sc (make-engine-scene engine))
+                (st (make-state :engine engine :rpm 5000))
+                (fld (make-charge-field engine))
+                (cam (frame-engine-camera engine :width width :height height
+                                                 :azimuth 0.0 :elevation 0.08)))
+            (unwind-protect
+                 (progn
+                   (run-engine! engine st 0.3d0 :controls '(:throttle 0.9d0))
+                   (charge-seed fld engine st)
+                   (dolist (shot '(("40-blowdown" 108 "the exhaust cracks open and the pulse leaves, transfers still shut")
+                                   ("41-scavenge" 175 "the loop carries fresh charge up the far wall")
+                                   ("42-short-circuit" 205 "and some of it crosses straight to the exhaust")
+                                   ("43-flame" 8 "the kernel at the plug — the heat release, not an animation of it")))
+                     (destructuring-bind (name deg caption) shot
+                       (loop repeat 40000
+                             until (let ((d (/ (* 180 (engine-state-theta st)) pi)))
+                                     (and (> d (- deg 3)) (< d (+ deg 6))))
+                             do (run-engine! engine st 2.0d-4
+                                             :controls '(:throttle 0.9d0))
+                                (charge-step fld engine st 2.0d-4 :throttle 0.9d0))
+                       (let ((path (merge-pathnames (format nil "~a.png" name)
+                                                    directory)))
+                         (bind-offscreen o)
+                         (gl:clear-color 0.03 0.033 0.04 1.0)
+                         (gl:clear :color-buffer-bit :depth-buffer-bit)
+                         (draw-engine sc engine (engine-state-theta st) cam
+                                      :section 0.0d0 :charge fld :state st)
+                         (gl:finish)
+                         (capture-offscreen o path)
+                         (format t "~&~a  ~a~%" (namestring path) caption)))))
+              (destroy-scene sc))))
         ;; And the live view, HUD and all, so the README can show what the
         ;; window looks like without anyone taking a screenshot — which
         ;; would be the one picture in the documentation able to drift

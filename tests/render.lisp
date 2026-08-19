@@ -702,3 +702,57 @@ started.  The physics never saw it, because the first law uses the rate."
                  (* 1d3 early) (* 1d3 later))
         ;; and never larger than the engine it is inside
         (is-true (< later (pist:engine-bore e)))))))
+
+(test the-short-circuit-is-visible-at-the-exhaust-port
+  "**M4's acceptance criterion.**  §5.4 calls a ribbon of fresh mixture
+going straight out of the exhaust the single most valuable thing in the
+whole picture, because it is the thing a diagram cannot show.
+
+It is also the thing the field got wrong twice.  The loop template on its
+own carried every incoming parcel round the cylinder and showed *perfect*
+displacement — no fresh charge at the exhaust at all — while the model was
+reporting a trapping efficiency of 0.59, which is two fifths of the
+delivered charge going out of the pipe.  Placed hard against the port
+instead, it made the gas there 99% fresh while the cylinder was 13% fresh,
+which is as implausible the other way.
+
+So the test is a *relationship*, not a number: mid-scavenge there must be
+real fresh charge at the exhaust, and its concentration must be in the
+same neighbourhood as the cylinder's own."
+  (multiple-value-bind (f e s) (run-with-field :settle 0.3d0)
+    (let ((throttle 0.9d0) (dt 2.5d-4)
+          (p (pist:port-of (pist:make-engine) :exhaust)))
+      (loop repeat 20000
+            until (let ((d (/ (* 180 (pist:engine-state-theta s)) pi)))
+                    (and (> d 175d0) (< d 200d0)))
+            do (pist:run-engine! e s dt :controls (list :throttle throttle))
+               (pist:charge-step f e s dt :throttle throttle))
+      (let* ((ex-x (* 0.75d0 0.5d0 (pist:engine-bore e)))
+             (ex-y (- (pist:port-window-top e p)
+                      (* 0.5d0 (pist:port-height p))))
+             (r (* 0.22d0 (pist:engine-bore e)))
+             (fr 0d0) (bu 0d0))
+        (dotimes (j (pist:charge-field-ny f))
+          (dotimes (i (pist:charge-field-nx f))
+            (when (= pist:+region-cylinder+ (pist:cell-region f i j))
+              (when (< (+ (expt (- (pist:cf-cell-x f i) ex-x) 2)
+                          (expt (- (pist:cf-cell-y f j) ex-y) 2))
+                       (* r r))
+                (let ((k (+ i (* j (pist:charge-field-nx f)))))
+                  (incf fr (aref (pist:charge-field-fresh f) k))
+                  (incf bu (aref (pist:charge-field-burned f) k)))))))
+        (let ((share (/ fr (max 1d-30 (+ fr bu))))
+              (cyl (/ (pist:state-cyl-fresh s)
+                      (max 1d-30 (+ (pist:state-cyl-fresh s)
+                                    (pist:state-cyl-burned s))))))
+          (is-true (> (+ fr bu) 0d0) "there is no gas at the exhaust port")
+          (is-true (> share 0.10d0)
+                   "only ~,3f of the gas at the exhaust is fresh — the ~
+                    short circuit is invisible" share)
+          (is-true (< share 0.99d0)
+                   "~,3f of the gas at the exhaust is fresh, which is more ~
+                    short circuit than the model has" share)
+          ;; and in the same neighbourhood as the cylinder's own fraction
+          (is-true (< (abs (- share cyl)) 0.45d0)
+                   "port ~,3f against cylinder ~,3f — the picture and the ~
+                    model have parted company" share cyl))))))
