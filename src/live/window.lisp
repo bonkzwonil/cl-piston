@@ -47,6 +47,12 @@ mutes, and the HUD says so.")
 (defvar *live-audio* nil)               ; the sink and its writer thread
 (defvar *live-muted* nil)
 (defvar *live-charge* nil)
+(defvar *live-fluid* nil)               ; §6's plume, or NIL
+(defvar *live-plume* t
+  "Whether the exhaust plume is simulated and drawn.  A switch because it
+is the one part of the picture that costs a few milliseconds a frame, and
+because §6 is easier to believe when you can turn it off and watch it
+stop.")
 (defvar *live-gas* t)
 (defvar *live-realtime* 1.0d0
   "Achieved simulated seconds per real second, smoothed.
@@ -117,6 +123,12 @@ two-stroke and useless to watch.")
       ((#\- #\_) (setf *live-speed* (max 1.0d-4 (/ *live-speed* 2.0d0)))
                  (format t "~&speed ~,4fx~%" *live-speed*))
       ((#\s #\S) (setf *live-section* (not *live-section*)))
+      ((#\p #\P) (setf *live-plume* (not *live-plume*))
+                 ;; Turning it back on starts from still air rather than
+                 ;; from whatever was hanging there when it went off — a
+                 ;; plume that resumes mid-cloud looks like a glitch.
+                 (when (and *live-plume* *live-fluid*)
+                   (fluid-reset *live-fluid*)))
       ((#\, #\;) (decf *live-section-z* 0.004d0))
       ((#\. #\:) (incf *live-section-z* 0.004d0))
       ((#\r #\R) (setf *live-state* (make-state :engine *live-engine*))
@@ -251,6 +263,12 @@ program."
           *live-scene* (make-engine-scene engine)
           *live-hud* (make-hud)
           *live-charge* (make-charge-field engine)
+          ;; §6's air.  Built once and voxelised once: the castings do
+          ;; not move, and the parts that do are sealed inside them.
+          *live-fluid* (when *live-plume*
+                         (let ((f (make-fluid :engine engine)))
+                           (fluid-voxelise-engine f :engine engine)
+                           f))
           *live-paused* nil
           *live-drive* nil *live-brake* nil)
     (unwind-protect
@@ -306,6 +324,22 @@ program."
                           (charge-step *live-charge* engine *live-state*
                                        (* dt *live-speed*)
                                        :throttle *live-throttle*))
+                        ;; §6's plume, likewise once per frame.  The
+                        ;; exhaust it is handed is this step's port flow,
+                        ;; so the puffs are the engine's and not a timer's.
+                        ;;
+                        ;; The step is clamped rather than scaled by
+                        ;; *LIVE-SPEED*: at 8x the air would advance a
+                        ;; tenth of a second per frame and a semi-
+                        ;; Lagrangian trace that long walks clean out of
+                        ;; the domain.  Slow motion shows the same plume
+                        ;; more slowly, which is what slow motion is for.
+                        (when (and *live-fluid* (not *live-paused*))
+                          (let ((fdt (min 0.02d0 (* dt (min 1.0d0 *live-speed*)))))
+                            (fluid-inject-exhaust *live-fluid* engine
+                                                  *live-state* fdt
+                                                  :throttle *live-throttle*)
+                            (fluid-step *live-fluid* fdt)))
                         ;; What the simulation actually managed, against
                         ;; the wall clock it had to do it in.
                         (let ((spent (- (glfw:get-time) wall0)))
@@ -329,6 +363,7 @@ program."
                                    :section (when *live-section* *live-section-z*)
                                    :charge (when *live-gas* *live-charge*)
                                    :state *live-state*
+                                   :plume (when *live-plume* *live-fluid*)
                                    :throttle *live-throttle*)
                       (draw-engine-hud *live-hud* engine *live-state*
                                        (camera-width *live-camera*)
@@ -360,6 +395,7 @@ program."
                          (live-title engine *live-state* fps))))))
       (setf *live-audio* (stop-live-audio *live-audio*)
             *live-charge* nil)
+      (when *live-fluid* (destroy-fluid *live-fluid*) (setf *live-fluid* nil))
       (when *live-hud* (destroy-hud *live-hud*))
       (when *live-scene* (destroy-scene *live-scene*))
       (setf *live-scene* nil *live-hud* nil)))

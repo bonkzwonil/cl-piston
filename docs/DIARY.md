@@ -1146,3 +1146,95 @@ Neither had been noticed, for the same reason: the Windows job had never got
 far enough to compile a line of our own source. A build that fails early hides
 everything behind the failure, and fixing one thing reveals the next rather
 than finishing the job.
+
+### The shortcut that was not second-order
+
+§6.1 specified a staggered MAC grid — each velocity component on the face it
+crosses — and the first implementation put all three at the cell centre
+instead. The reasoning was ordinary: collocated is simpler, three fields share
+one texture and one index, and the difference between the two is second-order
+in the cell size. Everyone's GPU smoke does it.
+
+It is not second-order. It is structural, and it took measuring to see.
+
+With velocity collocated, the natural divergence and the natural pressure
+gradient are both central differences over 2h. Compose them and the operator
+the projection actually applies is `(p[i+2] - 2p[i] + p[i-2]) / (2h)²` — a
+Laplacian on a grid of every *other* cell, whose odd and even cells never
+speak to each other. The Jacobi sweeps, meanwhile, solve the compact
+six-neighbour Laplacian, because that is what everybody writes. Two different
+equations. The pressure that comes out is a perfectly good solution to the
+wrong one, and subtracting its gradient does not remove the divergence.
+
+The signature was unmistakable once there was a number to look at: the
+residual was the same after twenty sweeps and after five hundred. A solver
+that is merely under-converged gets better when you iterate. One that is
+converging to the answer to a different question does not.
+
+And the whole time it looked like a plume. That is the part worth keeping:
+there is no image of smoke that would have told me, because smoke is exactly
+the thing whose correctness the eye cannot judge. The test that catches this
+is not "does it look right" but "does the residual fall when you iterate",
+which is a question about the solver rather than about the picture.
+
+Staggered, the operators compose into the compact Laplacian by construction,
+and forty sweeps cut the rms divergence by a factor of 82. The floor it
+reaches after that is set by storing pressure in half floats, not by the
+algorithm — which is a much better thing to be limited by.
+
+### A field that was never initialised
+
+Before any of that, the results were not merely wrong but *erratic* — the same
+run gave different answers, and at 500 Jacobi iterations the entire velocity
+field came back zero. That was a different bug wearing the same clothes.
+
+The obstacle grid was allocated with `glTexStorage3D` and never written.
+`glTexStorage3D` allocates without defining the contents, so `is_solid` was
+reading whatever happened to be in that memory: random no-slip cells scattered
+through the domain, different on every allocation. A fluid solver full of
+invisible pebbles.
+
+`fluid-reset` explicitly leaves the obstacle field alone, with a comment
+saying that it is geometry rather than state — which is correct, and which is
+exactly why nothing else was clearing it either. A justified exception in one
+place and an assumption in another, and between them a field with no
+initialiser at all.
+
+### What the grid can and cannot see of a cooling fin
+
+The acceptance criterion says the plume must wrap the cooling fins rather than
+pass through them, and the arithmetic nearly makes that impossible: eight fins
+2.2 mm thick at 7.9 mm pitch, against a cell 3.6 mm on a side. The grid cannot
+resolve an individual fin, and resolving one costs 8 ms a frame instead of 3.
+
+Point-sampling each cell centre — the usual thing — is the worst option
+available here. It does not average the fin stack; it decides the whole stack
+on which side of a fin each cell centre happens to land, so the answer is a
+moiré pattern of the grid against the fin pitch, and it changes if the domain
+moves by a millimetre.
+
+Supersampling eight points per cell and thresholding at half gives something
+defensible: the annulus is 28% metal by volume and comes out about 50%
+blocked, in alternating bands. That is neither the smooth cylinder that
+over-blocking would give nor the open air that under-blocking would, and it is
+close to what a fin stack *is* aerodynamically at this scale, where the
+boundary layers on a 5.7 mm gap block much of it anyway.
+
+### The plume that was there and invisible
+
+With everything working, the first rendered frame had no visible smoke. Not a
+bug — a scale. The peak column optical depth was 0.106, which is a plume that
+is present in the buffer and absent on the screen.
+
+Two things were wrong and only one of them was the number. The extinction
+needed to be about twenty times larger, because the plume is geometrically
+thin: four centimetres through the thickest part, so an extinction that would
+be reasonable for a room-sized cloud gives nothing here. But the colour was
+wrong too. The shade tone was a dark blue-grey barely above the background,
+and smoke is visible *because it scatters light towards you* — against a dark
+scene it reads as a pale thing. A shade colour near the background is a plume
+you have carefully computed and cannot see.
+
+Both were found by printing the column density rather than by staring at the
+frame, which is the same lesson as the divergence, one order of magnitude
+further downstream.

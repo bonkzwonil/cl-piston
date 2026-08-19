@@ -550,11 +550,16 @@ asserting on."
 burns its lubricant, so even perfectly scavenged it leaves a haze — this
 is the floor under the smoke that no amount of tuning removes.")
 
-(defparameter *plume-smoke-gain* 900.0d0
-  "Density units per kilogram of unburned charge leaving the port.  The
-one number here that is a *look* rather than a measurement, and it is
-isolated in one place for exactly that reason: everything else in this
-function is the engine's own output.")
+(defparameter *plume-smoke-gain* 30000.0d0
+  "Smoke units per kilogram of unburned charge leaving the port.
+
+Chosen so that the field is O(1) where the plume is thick, which is the
+only thing it is for: the *shape* of the smoke is the engine's output —
+it is mass flow times unburned fraction, every step — and this turns that
+into a number the raymarch can use without either underflowing or
+saturating.  Paired with *PLUME-OPACITY*, which is how dark a unit of it
+looks; the product is the only thing that matters and the split is so
+that one of them can be adjusted without relearning the other.")
 
 (defun exhaust-mouth (e)
   "Centre of the stub outlet, metres — where the gas enters the air."

@@ -1630,12 +1630,32 @@ sink's own clock to slow down, and no sink will do that. So the live window
 mutes outside that range and the HUD says why. §2.6's slow motion remains the
 working range for *looking*; it is simply not a range you can listen to.
 
-**M6 — the plume.** The §6 fluid solver on the GPU, obstacle voxelisation, the
-§6.3 coupling to the exhaust port, and the raymarch. *Ends when* the plume
-visibly pulses once per revolution at idle and merges into a jet with revs;
-smoke density tracks the short-circuit fraction, so that a badly-set engine
-smokes and a well-set one does not; and the plume wraps the cooling fins
-rather than passing through them.
+**M6 — the plume. ✅ done.** The §6 fluid solver on the GPU, obstacle
+voxelisation, the §6.3 coupling to the exhaust port, and the raymarch.
+*Ends when* the plume visibly pulses once per revolution at idle and merges
+into a jet with revs; smoke density tracks the short-circuit fraction, so
+that a badly-set engine smokes and a well-set one does not; and the plume
+wraps the cooling fins rather than passing through them.
+
+*What it cost, and what changed.* §6.1 specified a staggered MAC grid and
+the first implementation used a collocated one, on the grounds that it was
+simpler and the difference was second-order. It is not second-order — it is
+structural. With velocity at cell centres the natural divergence and
+gradient are both central differences over 2h, so the projection applies a
+Laplacian on every *other* cell while the Jacobi sweeps solve the compact
+one: two different equations, and a residual that does not fall no matter
+how long you iterate. The design was right and the shortcut was wrong.
+Staggered, forty sweeps cut rms divergence by 82x.
+
+The fin resolution is the other thing worth recording. Eight fins 2.2 mm
+thick at 7.9 mm pitch are 28% metal, against a 3.6 mm cell — so the grid
+cannot resolve an individual fin and point-sampling each cell centre would
+decide the whole stack on which side of a fin each centre happened to fall.
+Supersampling every cell turns the annulus into alternating blocked and
+open bands, about half solid, which is what a fin stack is at this scale.
+
+Heat shimmer over the fins, which §6.4 asks for as a screen-space
+refraction, is **not** done and is the one part of §6 still outstanding.
 
 **M7 — forces and instruments.** Arrows, p–V, pressure and torque traces, port
 timing wheel, the readouts.

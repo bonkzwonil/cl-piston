@@ -1275,3 +1275,73 @@ hazes."
             (is (> (nth-value 2 (pist:exhaust-jet e s :throttle 0.5d0))
                    (* 5.0d0 expected))
                 "short-circuited fresh charge did not raise the smoke")))))))
+
+;;; --- §6.4, drawing it -----------------------------------------------
+
+(defun %run-plume (f &key (steps 60) (throttle 0.55d0) (rpm 3500))
+  "Run the engine and the air together, and give back the state."
+  (let ((e pist:*engine*)
+        (s (pist:make-state :engine pist:*engine* :rpm rpm))
+        (dt (/ 1.0d0 120)))
+    (dotimes (i 40) (pist:run-engine! e s (/ 1.0d0 200)
+                                      :controls (list :throttle throttle)))
+    (dotimes (i steps)
+      (pist:run-engine! e s dt :controls (list :throttle throttle))
+      (pist:fluid-inject-exhaust f e s dt :throttle throttle)
+      (pist:fluid-step f dt))
+    s))
+
+(test smoke-does-not-collect-inside-the-castings
+  "§6.2's obstacles are only doing their job if nothing ends up inside
+them.  A no-slip cell that still accumulates density is a leak, and on
+screen it is a barrel that glows faintly from within."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f :cells-x 40)
+      (pist:fluid-voxelise-engine f)
+      (%run-plume f :steps 40)
+      (let ((d (pist:fluid-read f :density))
+            (s (pist:fluid-read f :solid))
+            (worst 0.0) (outside 0.0))
+        (dotimes (i (length d))
+          (if (> (aref s i) 0.5)
+              (setf worst (max worst (aref d i)))
+              (setf outside (max outside (aref d i)))))
+        (is (> outside 0.01) "no smoke anywhere — nothing was tested")
+        (is (< worst (* 0.02 outside))
+            "a solid cell holds ~,4f of smoke against ~,4f outside"
+            worst outside)))))
+
+(test the-plume-is-drawn
+  "The raymarch reaches the frame.  Checked by drawing the same scene
+twice and requiring the plume to have changed it — a volumetric pass that
+silently draws nothing looks exactly like a volumetric pass that is
+working on an empty field."
+  (with-gl-or-skip (c :width 200 :height 160)
+    (pist:with-offscreen (o 200 160)
+      (let ((sc (pist:make-engine-scene))
+            (f (pist:make-fluid :cells-x 40)))
+        (unwind-protect
+             (let (without with)
+               (pist:fluid-voxelise-engine f)
+               (let* ((st (%run-plume f :steps 60))
+                      (cam (pist:frame-engine-camera pist:*engine*
+                                                     :width 200 :height 160)))
+                 (setf (pist:camera-distance cam) (* 2.2 (pist:camera-distance cam)))
+                 (flet ((shot (plume)
+                          (pist:bind-offscreen o)
+                          (gl:clear-color 0.05 0.06 0.08 1.0)
+                          (gl:clear :color-buffer-bit :depth-buffer-bit)
+                          (pist:draw-engine sc pist:*engine*
+                                            (pist:engine-state-theta st) cam
+                                            :section nil :plume plume)
+                          (gl:finish)
+                          (copy-seq (pist:read-offscreen o))))
+                   (setf without (shot nil)
+                         with (shot f))))
+               (let ((changed (loop for i below (length with)
+                                    count (/= (aref with i) (aref without i)))))
+                 (is (> changed (* 0.01 (length with)))
+                     "the plume changed only ~d of ~d subpixels"
+                     changed (length with))))
+          (pist:destroy-fluid f)
+          (pist:destroy-scene sc))))))
