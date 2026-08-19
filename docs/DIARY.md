@@ -1,0 +1,262 @@
+# Diary
+
+What was discovered while building it, and what those discoveries changed.
+
+[concept.md](concept.md) says what the engine is and why. This file says what
+happened when someone tried to build it: the things nobody knew until the code
+was written, the assumptions that did not survive contact with a compiler, and
+the decisions that changed as a result. The two are meant to disagree only about
+tense — where a finding changed the design, the concept document was updated
+and the entry here says so.
+
+**The rule for what goes in.** An entry earns its place if it would cost
+somebody an afternoon to rediscover, or if it changed a decision. This is not a
+changelog — `git log` is the changelog, and a diary that lists what was added is
+a worse version of it. What belongs here is the *reasoning that is not visible
+in the diff*: why the obvious formulation was wrong, what a test was checked
+against, which bug was found by reading rather than by running.
+
+Entries are dated, in the order they happened, grouped by milestone. Each is
+titled with the finding rather than the fix, so the contents can be read as a
+list of things now known.
+
+Once there is something to watch — M2 opens a window — this file picks up the
+other half of its job: recording what the engine turned out to do, as against
+what the design predicted it would. Those are rarely the same list.
+
+---
+
+## M0 — the stack stands up
+
+*2026-08-18*
+
+### The audio backend has to record what succeeded, not what loaded
+
+`open-audio-sink` tries PulseAudio and falls back to ALSA. The first version
+worked out which backend it had ended up with by looking at which library had
+been loaded — `*pulse-loaded*` was set, therefore PulseAudio.
+
+That is wrong in a way that is invisible on a working machine. `libpulse` can
+be present, `dlopen` cleanly, and still have no server behind it: the load
+succeeds and `pa_simple_new` then returns NULL. In that case ALSA is what
+actually holds the handle, while the sink is labelled `:pulse` — and the next
+`audio-write` passes an ALSA `snd_pcm_t*` to `pa_simple_write`. That is not an
+error return, it is a foreign call on a pointer of the wrong type.
+
+Found by reading rather than by running, because this machine has a working
+PulseAudio and would never have taken the path. It is exactly the class of bug
+that only appears on a machine configured differently from the one it was
+written on — which is to say, on somebody else's.
+
+The fix records the backend from what opened, not from what loaded.
+
+### Measuring a frequency needs more than a DFT
+
+§7.7 says the audio is tested by rendering it to a file and looking at the
+spectrum. Writing the first such test turned up two problems with the naive
+version, both of which will matter far more at M5 than they do for a 440 Hz
+sine.
+
+At 48 kHz over 4096 samples the bin spacing is **11.7 Hz**. That is too coarse
+to tell a correct answer from a nearly-correct one — a test that accepts ±12 Hz
+would accept an engine reported at 108 Hz when it is turning at 117.
+
+And an unwindowed frame leaks: a tone that does not sit exactly on a bin smears
+across the whole spectrum, and the peak ends up somewhere the tone is not.
+
+So the analysis grew a Hann window and a parabolic fit across the peak's three
+log-magnitudes. That machinery is not M0's convenience; it is what §7.7's later
+assertions need in order to mean anything, and it was much cheaper to discover
+now, with a signal whose right answer is known exactly, than at M5 with an
+engine note nobody has heard before.
+
+### CFFI resolves foreign symbols at call time, which is what makes silence free
+
+§7.5 promises that a machine with no audio server still runs and that callers
+never branch on whether sound exists. That rests on being able to *load*
+`cl-piston/audio` where there is no `libpulse` and no `libasound` at all —
+otherwise the system fails to build in exactly the environment it claims to
+tolerate, which is a CI container.
+
+Rather than assume, it was checked: a `defcfun` naming a symbol that exists
+nowhere loads without complaint and signals `UNDEFINED-ALIEN-FUNCTION-ERROR`
+only when called. Since nothing calls a backend's functions unless that
+backend's library has actually been `dlopen`ed, the silent path is safe by
+construction.
+
+Worth knowing before writing a CI job that depends on it.
+
+### The M0 frame is drawn from a position the model computed
+
+`render/smoke.lisp` is a sketch that gets deleted at M2, so it would have been
+reasonable to place the piston by hand. It is not: the crank angle goes into
+§3.2's closed form and the shader receives a position it did not compute. That
+is §2.1's boundary — model computes, shader draws — exercised on the first day,
+before there is anything at stake.
+
+It also became a test rather than a comment. Two crank angles must produce two
+different pictures; if they do not, the uniform is not arriving and the frame
+is decorative.
+
+---
+
+## CI — the workflows
+
+*2026-08-18*
+
+### `test-render-ci` was an alias for a target that cannot run in CI
+
+`make test-render-ci` was defined as an alias for `make test-render-mesa`,
+which wraps itself in `guix shell mesa --`. There is no guix inside a CI
+container, so the render job would have failed before it ever reached a shader.
+
+antsim has the same bug, inherited along with the Makefile.
+
+It is now its own target, using the container image's own Mesa and setting
+`EGL_PLATFORM=surfaceless` so `eglGetDisplay` succeeds with no display server
+of any kind.
+
+### A skipped GL test is worse than a failing one
+
+The render suite skips its GL tests when no context is available. That is the
+right answer on a developer machine with no driver installed and exactly the
+wrong one in CI: a container whose Mesa EGL driver was missing — `libegl1` is
+only the loader, `libegl-mesa0` and `libgl1-mesa-dri` are what actually draw —
+would have passed the render job having rendered nothing at all.
+
+So `CL_PISTON_REQUIRE_GL` turns a missing context from a skip into a failure,
+and `make test-render-ci` sets it. Verified both ways by forcing the context
+unavailable: without the flag, 7 skips and exit 0; with it, 7 failures and exit
+1, with a message naming the two packages that are actually missing.
+
+Nobody looks twice at green. That is the whole argument.
+
+---
+
+## M1 — kinematics and dynamics
+
+*2026-08-19*
+
+### Crank angle cannot be the integration variable
+
+This is the substantive change M1 made to the design.
+
+§3.4 specified fixed steps in **crank angle**, and the reasoning was sound: the
+stiff part of the problem is the pressure rise near TDC, which is stiff *in
+crank angle* and stays exactly as stiff at 1000 rpm as at 8000, so a step
+chosen once is right everywhere. That argument is about the thermodynamics and
+survives intact.
+
+The dynamics cannot be integrated that way. Rewriting §3.9's equation of motion
+with θ as the independent variable gives
+
+```
+dω/dθ = ( τ − ½·(dJ/dθ)·ω² ) / ( J(θ)·ω )
+```
+
+which divides by ω. And ω is exactly zero in the two situations this entire
+project is *about*: an engine standing still waiting to be kicked, and an
+engine stalling under load. A formulation that cannot represent a stopped
+engine is no use to a simulation whose whole interaction is starting one.
+
+The state therefore advances in **time**, with the step *bounded* in crank
+angle:
+
+```
+dt = min( dt_max , Δθ_max / ω )
+```
+
+Whenever the engine is turning, this is crank-angle stepping in all but name —
+the same Δθ per step, and §3.4's stiffness argument unchanged. When it is not
+turning, `dt_max` takes over and nothing divides by anything.
+
+The consolation is that it made §7.4 **simpler**. The audio floor had been
+planned as an rpm-dependent bound on Δθ, because a crank-angle stepper's sample
+rate in time is proportional to engine speed. In the new formulation the floor
+is just `dt_max = 1/96000 s` — the other half of an expression that was going
+to be there anyway. At 7000 rpm the crank-angle bound governs and the engine is
+oversampled for audio regardless; at idle `dt_max` governs and guarantees the
+rate.
+
+§3.4, §4.3 and §7.4 are updated.
+
+### A stiction guard swallowed the friction it was meant to sit beside
+
+The friction model is `τ₀ + c₁·|ω| + c₂·ω²` opposing motion, with a stiction
+branch below 10⁻⁴ rad/s so a breakaway torque holds the crank still instead of
+letting it creep. §3.11 needs that: "kick it gently and it never reaches
+ignition speed" should be a result of the model, not a special case in the
+interaction.
+
+As first written the branch triggered whether or not there *was* a breakaway
+torque. So an engine configured with pure viscous friction — exactly what the
+analytic coast-down test uses, because `J·ω̇ = −c₁·ω` has the closed solution
+`ω(t) = ω₀·exp(−c₁t/J)` — lost its viscous term below 10⁻⁴ rad/s and coasted
+forever at a whisker above zero.
+
+Guarding the branch on a non-zero static torque fixes it.
+
+What is worth recording is *how* it was found: the test had a closed form to
+disagree with. A test that merely asserted "it slows down" would have passed.
+This is the argument for choosing acceptance criteria that have analytic
+answers wherever one exists — not because the analytic case is realistic, but
+because it is the only kind of test that can tell nearly-right from right.
+
+### The energy test was checked for teeth, by breaking the physics on purpose
+
+§3.9's equation of motion carries a term that is easy to leave out:
+
+```
+J(θ)·ω̇ + ½·(dJ/dθ)·ω² = τ
+```
+
+The `½·(dJ/dθ)·ω²` is the torque the engine spends accelerating and
+decelerating its own piston twice per revolution. Drop it and the equation
+still looks complete; worse, the *result* still looks plausible, because a
+motored engine then comes out at exactly constant ω — which is what anyone
+would naively expect.
+
+The acceptance test says a motored cycle conserves ½·J(θ)·ω². Rather than trust
+that it would catch the omission, the term was deleted from a scratch copy and
+the suite re-run: the energy drifts by **0.98% over thirteen revolutions**, and
+two tests go red — the conservation one, and the one asserting that speed
+fluctuates within a revolution at all.
+
+So the test does what its docstring claims. That is now known rather than
+hoped, and it cost one throwaway run.
+
+### The numbers the parameter block produces
+
+Port *heights* are primary and timings are derived (§2.1). What comes out:
+
+```
+displacement 49.26 cm³    CR trapped 7.50 : geometric 11.75  (ratio 1.567)
+exhaust  94.9° / 265.1°    transfer 119.9° / 240.1°    inlet 290.1° / 69.9°
+blowdown 25.0°             mean piston speed 9.15 m/s at 7000 rpm
+```
+
+Every one is within a fifth of a degree, or a hundredth, of what §3.1 predicted
+from heights rounded to a tenth of a millimetre. The 1.567 is the "about 1.6"
+§3.1 claims for the gap between the two compression ratios — the number that
+says the trapped ratio really is being measured from exhaust closure and not
+silently over the full stroke.
+
+---
+
+## Tooling
+
+*2026-08-19*
+
+### A persisted shell directory overwrote the wrong project's diary
+
+Recorded because it is a hazard of the working environment rather than of the
+code. The shell used to build this project keeps its working directory between
+commands. A single `cd` into `~/coden/antsim` to read that project's diary for
+reference left every later relative path pointing there, and the first thing
+written afterwards — this file — landed on top of antsim's copy instead.
+
+Caught immediately (antsim's `docs/DIARY.md` was restored from git, unchanged,
+and nothing else in that repository was touched), but the lesson is cheap to
+record and expensive to relearn: **absolute paths, or `git -C`, when more than
+one checkout is in play.** A relative path is a bet that the directory has not
+moved since the last command, and that bet is invisible when it loses.

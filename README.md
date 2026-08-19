@@ -23,6 +23,12 @@ port opens once per revolution.
 physics with its equations, the milestones with their acceptance criteria, and
 an explicit list of which numbers are not yet sourced.
 
+**[`docs/DIARY.md`](docs/DIARY.md)** is the other half: what was discovered
+while building it. Where the concept says what the engine is meant to be, the
+diary records which of those intentions survived contact with a compiler — and,
+once there is a window to look through, what the engine turned out to do that
+the design had not predicted.
+
 ## Why a two-stroke
 
 Because **the piston is the valve.** There is no camshaft and no hidden state:
