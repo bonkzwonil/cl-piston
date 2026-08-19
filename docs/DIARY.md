@@ -549,3 +549,101 @@ So this is not a defect to be tuned away with a fudged friction coefficient.
 It is the honest behaviour of the model as specified, and M9 — the tuned pipe —
 is exactly the milestone that fixes it. Recorded here so that nobody later
 "corrects" it by inventing friction that is not there.
+
+---
+
+## M5 — first light on sound
+
+*2026-08-19, taken before M4*
+
+### The loudest thing in an engine note is not its fundamental
+
+M0 built `dominant-frequency` — a windowed spectrum, peak-picked — and §7.7's
+plan was to assert that the fundamental sits at rpm/60. Pointed at the engine
+it reported 561 Hz for an idle and 1066 Hz at full throttle, where the firing
+rates were 37 Hz and 200 Hz.
+
+Nothing was broken. Those numbers are the **modal body** (§7.3) ringing at 372,
+610 and 915 Hz, excited by an exhaust that is a sharply pulsed source with a
+long harmonic series. The loudest partial in an engine note is generally
+several hundred hertz above its speed, which is exactly why an engine sounds
+like an engine rather than like a low tone.
+
+So there are two measurements, and the distinction is now explicit in the code:
+`dominant-frequency` finds the loudest partial, `fundamental-frequency` finds
+the *period* by normalised autocorrelation. §7.7's assertion is about the
+period, so it uses the second.
+
+### The octave error, and the case where halving is the right answer
+
+Autocorrelation has a classic failure: a waveform repeating every T also
+repeats every 2T, and if alternate cycles differ at all the correlation at 2T
+can edge past the one at T. At 6000 rpm the measurement reported 56.8 Hz for a
+114 Hz firing rate — exactly half, which is the wrong answer that looks most
+like a right one.
+
+The standard fix is sub-harmonic rejection: take the *shortest* lag within a
+whisker of the best, rather than the best. Which then needed a second
+correction, because "within a whisker" is not enough — the scan found a point
+on the flank of the true peak and reported a frequency two percent high. The
+shorter lag has to be a **peak**, not merely a value above a threshold.
+
+The interesting part is where this stops being a bug. A two-stroke that fires
+every *other* revolution is four-stroking, and its firing rate really is half
+its speed — so a measurement forced to report the full rate regardless would be
+lying about an engine that is audibly doing something else. The test says so:
+alternate cycles at 85% still read the true rate, and alternate cycles at 5%
+correctly read half.
+
+### A one-pole anti-alias filter is not a filter
+
+§7.4 said the decimation low-pass "is not optional" and left it at that. A
+single one-pole at 15 kHz is six decibels per octave, which from 15 kHz to 24
+kHz is about three and a half decibels — near enough to nothing.
+
+Measured: the top octave held **3.2%** of the audible band's energy. That is a
+signal, and it folds down into a whistle that tracks engine speed, which is the
+most dangerous kind of artefact because it *sounds like an engine*.
+
+Three cascaded poles brought it to 0.15%, and moving the corner to 10 kHz to
+0.066%. The cost was measured rather than guessed: about a quarter of the
+energy between 4 and 6 kHz. That trade — brightness against alias rejection —
+is the real engineering content of a decimator, and it is now written down with
+the numbers that were used to choose.
+
+### A brake-only dynamometer cannot motor an engine
+
+The engine has no power band yet (M9), so it accelerates away from any speed it
+is asked to hold, and a recording whose pitch is sliding has a spectrum that
+means nothing. Hence a proportional governor on §8.2's load control — a
+dynamometer, which is a real instrument.
+
+It could only brake. Asked to record a *motored* engine at 7000 rpm it could do
+nothing but watch it fall to 5600 and decelerate hard, so the comparison
+"fired versus motored" was between two different operating points and reported
+the motored engine as the louder of the two.
+
+A real dyno motors as well as absorbs. Letting the governor apply drive as well
+as load fixed the comparison — and immediately exposed something worse.
+
+### A constant exhaust temperature made a motored engine louder than a firing one
+
+With the speeds finally matched, the model said a motored engine at 7000 rpm
+was **1.7 times louder** than the same engine firing. That is absurd, and it
+was believable for about a minute, because a motored two-stroke really does
+still pump a full charge every revolution.
+
+The cause was one line. A monopole radiates by displacing air, so the source
+term is *volume* flow — and volume flow is mass flow divided by density. The
+density was computed from a **constant** exhaust plenum temperature for both
+cases. But a motored cylinder blows down at around 850 K and a fired one at
+some 1500 K, so the same kilogram of gas displaces nearly twice the volume when
+it has been burned. Using one figure for both understated the firing engine by
+almost exactly that factor.
+
+Outflow now carries the cylinder's own temperature and composition; only the
+much rarer backflow uses the plenum's. Fired is now 4.3 to 4.6 times louder
+than motored across the speed range, consistently.
+
+Worth recording for how it was caught: not by a test, and not by listening.
+By asking whether a number could possibly be right.

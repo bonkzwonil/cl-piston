@@ -1419,6 +1419,15 @@ naming here is that **the burn runs through TDC**, where the crank angle wraps
 from 2π to 0 — which broke every comparison of the form `θ > burn_start` and
 silently truncated combustion to a tenth of its window.
 
+*M4 and M5 are being taken in the other order.* Sound turned out to be much
+less blocked than the list assumed: M0 had already built the whole audio path —
+the WAV writer, the PulseAudio backend, the spectral analysis — and M3 produced
+the signal it was waiting for, since §7.1's source term is the port flow the
+cycle solver now computes every step. Nothing in the gas picture is a
+prerequisite for it. The numbering below is left alone, because a milestone
+number is a name and renaming things to record the order they happened in is
+how a plan stops matching its own history.
+
 **M4 — the gas picture.** The in-cylinder charge field, the advection
 template, volume raymarching, the flame kernel. *Ends when* short-circuit loss
 is visible as a ribbon out of the exhaust port and the displacement-to-mixing
@@ -1454,14 +1463,29 @@ visible on the other end of it — a carburettor with a slide that moves.
 *Ends when* a viewer can tell the castings from the machined surfaces without
 being told.
 
-**M5 — first light on sound.** `cl-piston/audio` end to end: the §7.1 monopole
-radiation from exhaust and intake port flow, the §7.4 step-rate floor and
-decimation, the ring buffer, PulseAudio with the ALSA fallback. Piston slap
-and the modal body of §7.3. *Ends when* `make sound-gallery` writes WAVs whose
-spectra pass §7.7 — fundamental at rpm/60, monotonic under a throttle sweep,
-nothing above Nyquist — **and** the engine can be heard to start, idle and rev
-in the live window. Crude compared to what M9 will make it, and already a real
-engine note computed from real pressures.
+**M5 — first light on sound. ✅ done** (before M4 — see the note above).
+`cl-piston/audio` end to end: the §7.1 monopole radiation from exhaust and
+intake port flow, the §7.4 step-rate floor and decimation, the writer thread,
+PulseAudio with the ALSA fallback. Piston slap and the modal body of §7.3.
+
+Verified: audio suite 47 checks green with **no sound card opened**. The
+fundamental lands on rpm/60 at 2500, 4500 and 7000 rpm; a throttle sweep moves
+it monotonically; the top octave holds 0.066% of the audible band's energy;
+nothing clips and there is no DC offset. `make sound-gallery` writes five WAVs
+— idle, cruise, wide open, motored, and a run-up from a standstill — and
+`make listen` plays the engine through PulseAudio at 103 Pa peak at one metre,
+which is about the right order for an unsilenced two-stroke.
+
+Crude compared to what M9 will make it, and already a real engine note
+computed from real pressures — nothing is sampled and nothing is looped.
+
+**One limitation is stated rather than fudged.** Sound only plays within about
+half to double real time. Below that the simulation produces less than a
+second of audio per second of wall clock and the sink underruns, which is a
+click and not a slow engine; playing slow motion properly would need the
+sink's own clock to slow down, and no sink will do that. So the live window
+mutes outside that range and the HUD says why. §2.6's slow motion remains the
+working range for *looking*; it is simply not a range you can listen to.
 
 **M6 — the plume.** The §6 fluid solver on the GPU, obstacle voxelisation, the
 §6.3 coupling to the exhaust port, and the raymarch. *Ends when* the plume

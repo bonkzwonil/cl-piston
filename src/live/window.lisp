@@ -28,17 +28,24 @@
 (defvar *live-camera* nil)
 (defvar *live-hud* nil)
 (defvar *live-paused* nil)
-(defvar *live-speed* 0.25d0
+(defvar *live-speed* 1.0d0
   "Simulated seconds per real second.
 
-Opens at a quarter rather than 1×.  The subject is a mechanism whose
-whole interest is *where things are relative to each other* — where the
-crown is when a port opens, when the rod is most oblique — and at real
-time even a slow idle turns faster than any of that can be read.  §2.6
-says slow motion is the working range and this is where that starts.")
+Opens at 1× now that the engine makes a noise.  M2 opened at a quarter,
+which was right when the subject was a mechanism and the whole interest
+was *where things are relative to each other*.  The subject is now an
+engine, and an engine you cannot hear is missing half of what it is
+doing — so the default is the one speed at which the sound is real
+(§7.6).
+
+Slow motion is still the working range for *looking* (§2.6); it simply
+mutes, and the HUD says so.")
 
 (defvar *live-drive* nil)
 (defvar *live-throttle* 0.25d0)
+(defvar *live-sound* nil)               ; the recorder
+(defvar *live-audio* nil)               ; the sink and its writer thread
+(defvar *live-muted* nil)
 (defvar *live-ignition* t)
 (defvar *live-brake* nil)
 (defvar *live-section* t)
@@ -86,6 +93,8 @@ rather than a number typed in.")
       ((#\r #\R) (setf *live-state* (make-state :engine *live-engine*)))
       ((#\i #\I) (setf *live-ignition* (not *live-ignition*))
                  (format t "~&ignition ~:[off~;on~]~%" *live-ignition*))
+      ((#\m #\M) (setf *live-muted* (not *live-muted*))
+                 (format t "~&sound ~:[on~;muted~]~%" *live-muted*))
       ;; Number keys set the throttle: 1 is nearly shut, 9 is wide open,
       ;; 0 is closed.  A slider arrives at M8; until then this is the
       ;; control §3.7 actually reads.
@@ -172,8 +181,13 @@ Returns the engine state, so a session can keep poking at it afterwards."
     (glfw:set-scroll-callback 'live-scroll)
     (glfw:set-mouse-button-callback 'live-mouse)
     (glfw:set-cursor-position-callback 'live-cursor)
+    (setf *live-sound* (make-engine-sound :capacity 96000)
+          *live-audio* (start-live-audio)
+          *live-muted* nil)
+    (format t "~&sound: ~:[no backend, running silent~;~:*~(~a~)~]~%"
+            (and *live-audio* (audio-sink-backend (live-audio-sink *live-audio*))))
     (setf *live-engine* engine
-          *live-state* (make-state)
+          *live-state* (make-state :engine engine)
           *live-camera* (frame-engine-camera engine :width width :height height)
           *live-scene* (make-engine-scene engine)
           *live-hud* (make-hud)
@@ -194,17 +208,33 @@ Returns the engine state, so a session can keep poking at it afterwards."
                       ;; interval (§4.3), so the frame rate cannot change
                       ;; what the engine does — only how much of it you
                       ;; see between two pictures.
-                      (unless *live-paused*
-                        (run-engine! engine *live-state* (* dt *live-speed*)
-                                     :controls
-                                     (list :throttle *live-throttle*
-                                           :ignition *live-ignition*
-                                           :applied (if *live-drive*
-                                                        *live-drive-torque*
-                                                        0.0d0)
-                                           :load (if *live-brake*
-                                                     *live-brake-torque*
-                                                     0.0d0))))
+                      (let ((audible (and *live-audio* (not *live-muted*)
+                                          (not *live-paused*)
+                                          (audio-playable-p *live-speed*))))
+                        (unless *live-paused*
+                          (run-engine!
+                           engine *live-state* (* dt *live-speed*)
+                           ;; §7.4's floor, and only while listening: a run
+                           ;; nobody is hearing has no reason to pay for it
+                           :max-dt (if audible (/ 1.0d0 96000.0d0)
+                                       *max-time-step*)
+                           :controls
+                           (list :throttle *live-throttle*
+                                 :ignition *live-ignition*
+                                 :applied (if *live-drive*
+                                              *live-drive-torque* 0.0d0)
+                                 :load (if *live-brake*
+                                           *live-brake-torque* 0.0d0))
+                           :on-step (when audible
+                                      (lambda (st sdt)
+                                        (sound-step *live-sound* engine st sdt
+                                                    :throttle *live-throttle*)))))
+                        (if audible
+                            (live-audio-push *live-audio*
+                                             (sound-drain *live-sound*))
+                            ;; keep the recorder from hoarding samples
+                            ;; nobody is going to hear
+                            (sound-drain *live-sound*)))
                       (destructuring-bind (fw fh) (glfw:get-framebuffer-size)
                         (setf (camera-width *live-camera*) fw
                               (camera-height *live-camera*) fh)
@@ -227,6 +257,12 @@ Returns the engine state, so a session can keep poking at it afterwards."
                                        :brake *live-brake*
                                        :throttle *live-throttle*
                                        :ignition *live-ignition*
+                                       :sound (cond ((null *live-audio*) "NO SINK")
+                                                    (*live-muted* "MUTED")
+                                                    ((not (audio-playable-p
+                                                           *live-speed*))
+                                                     "SPEED")
+                                                    (t "ON"))
                                        :keys *live-help*)
                       (glfw:swap-buffers)
                       (glfw:poll-events)
@@ -235,6 +271,7 @@ Returns the engine state, so a session can keep poking at it afterwards."
                         (setf title-timer 0.0d0)
                         (glfw:set-window-title
                          (live-title engine *live-state* fps))))))
+      (setf *live-audio* (stop-live-audio *live-audio*))
       (when *live-hud* (destroy-hud *live-hud*))
       (when *live-scene* (destroy-scene *live-scene*))
       (setf *live-scene* nil *live-hud* nil)))

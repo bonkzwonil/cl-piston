@@ -242,6 +242,78 @@ being applied to a crankcase, where nothing burns and the gas is barely
 above ambient.  A constant is the honest simplification: the crankcase
 loses a little heat and the model says so without pretending to know how.")
 
+(defstruct (port-flows (:constructor %make-port-flows))
+  "Mass flow through every port at one instant, kg/s, all non-negative.
+
+Six numbers rather than three signed ones, because each direction carries
+a *different gas*: what leaves the cylinder for the pipe is cylinder
+contents, what comes back is exhaust plenum.  Collapsing each pair into
+one signed number throws away the composition, which is exactly what §3.8
+needs to keep."
+  (exhaust-out 0.0d0 :type f64)
+  (exhaust-in 0.0d0 :type f64)
+  (transfer-in 0.0d0 :type f64)         ; crankcase -> cylinder
+  (transfer-back 0.0d0 :type f64)       ; cylinder -> crankcase
+  (inlet-in 0.0d0 :type f64)            ; atmosphere -> crankcase
+  (inlet-back 0.0d0 :type f64))         ; crankcase -> atmosphere
+
+(defun compute-port-flows (e theta cf cb ct kf kb kt throttle)
+  "Every port flow at one instant (§3.7).
+
+Extracted from the derivative so that the audio of §7.1 reads the *same*
+numbers the physics used, rather than a second implementation that could
+drift from it.  The source term for the exhaust note is the flow through
+the exhaust port, and a sound computed from a private copy of that
+calculation would be a plausible noise rather than this engine's."
+  (declare (type engine e) (type f64 theta cf cb ct kf kb kt throttle))
+  (let* ((cm (+ cf cb)) (cr (mixture-r cf cb))
+         (cfrac (burned-fraction cf cb))
+         (cgam (gas-gamma ct cfrac))
+         (pc (gas-pressure cm cr ct (cylinder-volume e theta)))
+         (km (+ kf kb)) (kr (mixture-r kf kb))
+         (kfrac (burned-fraction kf kb))
+         (kgam (gas-gamma kt kfrac))
+         (pk (gas-pressure km kr kt (crankcase-volume-at e theta)))
+         (p-ex (port-of e :exhaust)) (p-tr (port-of e :transfer))
+         (p-in (port-of e :inlet))
+         (a-ex (port-area e p-ex theta))
+         (a-tr (port-area e p-tr theta))
+         (a-in (* (clampd throttle 0.0d0 1.0d0) (port-area e p-in theta)))
+         (p-amb (engine-ambient-pressure e))
+         (t-amb (engine-ambient-temperature e))
+         (p-exh (engine-exhaust-pressure e)))
+    (%make-port-flows
+     :exhaust-out (if (> pc p-exh)
+                      (orifice-mass-flow a-ex (port-cd p-ex) pc ct p-exh cr cgam)
+                      0.0d0)
+     :exhaust-in (if (> p-exh pc)
+                     (orifice-mass-flow a-ex (port-cd p-ex) p-exh
+                                        *exhaust-plenum-temperature* pc
+                                        +r-burned+ 1.30d0)
+                     0.0d0)
+     :transfer-in (if (> pk pc)
+                      (orifice-mass-flow a-tr (port-cd p-tr) pk kt pc kr kgam)
+                      0.0d0)
+     :transfer-back (if (> pc pk)
+                        (orifice-mass-flow a-tr (port-cd p-tr) pc ct pk cr cgam)
+                        0.0d0)
+     :inlet-in (if (> p-amb pk)
+                   (orifice-mass-flow a-in (port-cd p-in) p-amb t-amb pk
+                                      +r-air+ 1.40d0)
+                   0.0d0)
+     :inlet-back (if (> pk p-amb)
+                     (orifice-mass-flow a-in (port-cd p-in) pk kt p-amb kr kgam)
+                     0.0d0))))
+
+(defun state-port-flows (e s &key (throttle 0.25d0))
+  "The port flows of the state as it stands.  What §7.1 radiates from."
+  (declare (type engine e) (type engine-state s))
+  (compute-port-flows e (engine-state-theta s)
+                      (state-cyl-fresh s) (state-cyl-burned s) (state-cyl-temp s)
+                      (state-case-fresh s) (state-case-burned s)
+                      (state-case-temp s)
+                      (float throttle 1.0d0)))
+
 (defun %derivative (e s y out controls)
   "dy/dt into OUT.  See the file header on continuous state versus events."
   (declare (type engine e) (type engine-state s) (type f64v y out))
@@ -293,27 +365,13 @@ loses a little heat and the model says so without pretending to know how.")
     ;; ---- flows.  Upstream is whichever side has the higher pressure,
     ;; which is the one decision that makes blowdown, transfer, crankcase
     ;; blow-back and (at M9) a returning pipe pulse the same function.
-    (let* ((ex-out (if (> pc p-exh)
-                       (orifice-mass-flow a-ex (port-cd p-ex) pc ct p-exh cr cgam)
-                       0.0d0))
-           (ex-in (if (> p-exh pc)
-                      (orifice-mass-flow a-ex (port-cd p-ex) p-exh
-                                         *exhaust-plenum-temperature* pc
-                                         +r-burned+ 1.30d0)
-                      0.0d0))
-           (tr-in (if (> pk pc)
-                      (orifice-mass-flow a-tr (port-cd p-tr) pk kt pc kr kgam)
-                      0.0d0))
-           (tr-back (if (> pc pk)
-                        (orifice-mass-flow a-tr (port-cd p-tr) pc ct pk cr cgam)
-                        0.0d0))
-           (in-in (if (> p-amb pk)
-                      (orifice-mass-flow a-in (port-cd p-in) p-amb t-amb pk
-                                         +r-air+ 1.40d0)
-                      0.0d0))
-           (in-back (if (> pk p-amb)
-                        (orifice-mass-flow a-in (port-cd p-in) pk kt p-amb kr kgam)
-                        0.0d0))
+    (let* ((flows (compute-port-flows e theta cf cb ct kf kb kt throttle))
+           (ex-out (port-flows-exhaust-out flows))
+           (ex-in (port-flows-exhaust-in flows))
+           (tr-in (port-flows-transfer-in flows))
+           (tr-back (port-flows-transfer-back flows))
+           (in-in (port-flows-inlet-in flows))
+           (in-back (port-flows-inlet-back flows))
            ;; ---- §3.8: what actually leaves the exhaust
            (lambda- (scavenge-ratio e delivered vc))
            (sc (short-circuit-flow e tr-in (plusp a-ex)))
