@@ -1083,3 +1083,66 @@ one with a release build.
 The fix is not a better condition. It is making the step idempotent and
 unconditional, which demotes the cache to what it should always have been: an
 optimisation for the download, and never something correctness depends on.
+
+### The diagnostic was the bug
+
+A Windows CI step could not find the systems, so the fix was to tell ASDF where
+the checkout is. Along with it went what seemed like plain prudence: assert the
+system is findable *before* asking Quicklisp for anything, so that the next
+search-path problem would name itself instead of arriving as "system not found"
+three lines into a backtrace.
+
+The next run failed on that assertion, with a different error entirely:
+
+```
+Component "cffi" not found, required by #<SYSTEM "cl-piston-gl-preload">
+```
+
+`asdf:find-system` does not merely look for a file. It *loads* the `.asd`, and
+`cl-piston.asd` declares `:defsystem-depends-on ("cl-piston-gl-preload")`,
+which ASDF honours at read time — so the file cannot be read at all until
+`cffi` is loadable. On a cold runner `cffi` is not on disk yet. Quicklisp
+downloads a dist system when something asks for it *inside* `quickload`, and a
+bare `find-system` is outside that extent. So the check intended to make
+failures self-naming was the only thing failing, and it reported a missing
+dependency for a problem that no longer existed.
+
+`probe-file` answers the question actually being asked — is the checkout on the
+search path — and reads nothing. The general lesson is narrower than "don't add
+diagnostics": a probe must not be more powerful than the thing it is
+guarding. `find-system` does strictly more work than `quickload` needed doing
+first, and the extra work is where it broke.
+
+It did not reproduce here, which is its own small lesson. Plain ASDF finds
+`cffi` on this machine because the Guix profile puts it there, with or without
+Quicklisp — so the local check that "the probe is harmless" was true locally and
+meaningless. The CI backtrace was the evidence: the frame below the assertion
+is the `.asd` being loaded, and the frame below that is the preload system
+demanding `cffi`.
+
+### Inheriting a style without inheriting its fix
+
+Two of the three things that broke the Windows build were problems antsim had
+already solved, and cl-piston had acquired the *shape* of both without the
+remedy.
+
+A `~` at the end of a line is a FORMAT directive whose meaning is the newline —
+it swallows the newline and the indentation after it, which is how every
+multi-line message here is written. There are thirty-three of them. Check the
+file out with CRLF and the character after the `~` is a Return, the directive
+stops existing, and the file does not compile. git's `core.autocrlf` defaults
+to true on a Windows install. antsim paid for this with a release build and
+answered it with a `.gitattributes`; this project copied the message style and
+not the file.
+
+Likewise the GL preload, which searched `/usr/lib` and friends on Windows and
+then warned about a missing Linux driver on a machine that could not have one.
+antsim guards both its functions with `#+windows nil`. There is nothing to
+preload there: GL comes from `opengl32.dll` and everything past 1.1 through
+`wglGetProcAddress`, so the process already has exactly one implementation and
+the file has nothing to prevent.
+
+Neither had been noticed, for the same reason: the Windows job had never got
+far enough to compile a line of our own source. A build that fails early hides
+everything behind the failure, and fixing one thing reveals the next rather
+than finishing the job.

@@ -48,7 +48,15 @@
 
 Both must come from the *same* directory: the failure this file prevents
 is precisely a mismatched pair, so finding one here and one elsewhere is
-not good enough."
+not good enough.
+
+NIL on Windows, always.  There is no libEGL and no libGL there: GL comes
+from opengl32.dll, which is a system library belonging to the graphics
+driver, and everything past GL 1.1 is fetched through wglGetProcAddress
+against the live context.  So there is exactly one implementation in the
+process already and nothing for this file to prevent."
+  #+windows nil
+  #-windows
   (let* ((env (uiop:getenv "GUIX_ENVIRONMENT"))
          (dirs (append (when env (list (concatenate 'string env "/lib/")))
                        *fallback-directories*)))
@@ -60,14 +68,27 @@ not good enough."
 (defvar *preloaded* nil
   "The directory the driver libraries were loaded from, once done.")
 
-(defun preload-driver-gl ()
-  "Load libEGL/libGL from the driver directory.  Idempotent."
+(defun preload-driver-gl (&key quiet)
+  "Load libEGL/libGL from the driver directory.  Idempotent.
+
+QUIET suppresses the missing-driver warning.  The shipped binary calls it
+that way on startup: the *live* window gets its GL from GLFW and never
+touches EGL, so a machine with no libEGL is a perfectly good machine to
+watch an engine on and has no business being warned at.  The headless
+paths still fail loudly, in LOAD-GL-LIBRARIES, where the failure is real."
   (or *preloaded*
+      ;; Nothing to do on Windows, and nothing to warn about — see
+      ;; DRIVER-LIBRARY-DIRECTORY.  Without this the Windows build runs a
+      ;; search through /usr/lib and friends at load time and reports a
+      ;; missing Linux driver on a machine that could not have one.
+      #+windows nil
+      #-windows
       (let ((dir (driver-library-directory)))
         (unless dir
-          (warn "cl-piston: no libEGL.so.1 + libGL.so.1 found. ~
-                 On Guix run under: guix shell nvda@580 -- ...~@
-                 Rendering will probably produce black frames.")
+          (unless quiet
+            (warn "cl-piston: no libEGL.so.1 + libGL.so.1 found. ~
+                   On Guix run under: guix shell nvda@580 -- ...~@
+                   Rendering will probably produce black frames."))
           (return-from preload-driver-gl nil))
         (cffi:load-foreign-library
          (namestring (merge-pathnames "libEGL.so.1" dir)))
