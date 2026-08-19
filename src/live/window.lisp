@@ -10,12 +10,12 @@
 ;;;; involved.  The libGL preload still is, and still matters: it is what
 ;;;; makes the window's GL and the process's GL one implementation (§5.8).
 ;;;;
-;;;; **There is no combustion yet.**  M2's engine is a mechanism, so the
-;;;; only way to make it turn is to turn it: hold the up arrow and the
-;;;; drive torque spins it up, let go and friction brings it down.  That is
-;;;; not a placeholder for the physics — it *is* §3.9's equation of motion
-;;;; with the gas force at atmosphere, and watching the coast-down is the
-;;;; first time the flywheel is visibly doing its job.
+;;;; **It runs now.**  Set a throttle with the number keys, hold the up arrow
+;;;; to crank it, and let go: if the magneto was turning fast enough to
+;;;; make a spark and the charge was not too dilute to light, it catches
+;;;; (§3.11).  Kick it gently, or with the throttle shut, and it does not
+;;;; — for two different reasons, both of them in the model rather than in
+;;;; this file.
 
 (in-package #:cl-piston)
 
@@ -38,6 +38,8 @@ time even a slow idle turns faster than any of that can be read.  §2.6
 says slow motion is the working range and this is where that starts.")
 
 (defvar *live-drive* nil)
+(defvar *live-throttle* 0.25d0)
+(defvar *live-ignition* t)
 (defvar *live-brake* nil)
 (defvar *live-section* t)
 (defvar *live-section-z* 0.0d0)
@@ -81,8 +83,15 @@ rather than a number typed in.")
       ((#\s #\S) (setf *live-section* (not *live-section*)))
       ((#\, #\;) (decf *live-section-z* 0.004d0))
       ((#\. #\:) (incf *live-section-z* 0.004d0))
-      ((#\r #\R) (setf (engine-state-theta *live-state*) 0.0d0
-                       (engine-state-omega *live-state*) 0.0d0))
+      ((#\r #\R) (setf *live-state* (make-state :engine *live-engine*)))
+      ((#\i #\I) (setf *live-ignition* (not *live-ignition*))
+                 (format t "~&ignition ~:[off~;on~]~%" *live-ignition*))
+      ;; Number keys set the throttle: 1 is nearly shut, 9 is wide open,
+      ;; 0 is closed.  A slider arrives at M8; until then this is the
+      ;; control §3.7 actually reads.
+      ((#\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7 #\8 #\9)
+       (setf *live-throttle* (/ (float (digit-char-p ch) 1.0d0) 9.0d0))
+       (format t "~&throttle ~,0f%~%" (* 100 *live-throttle*)))
       ((#\h #\H #\?) (setf *live-help* (not *live-help*)))
       ((#\q #\Q) (glfw:set-window-should-close)))))
 
@@ -131,9 +140,9 @@ rather than a number typed in.")
                         (/ dy (float (camera-height *live-camera*) 1.0d0)))))))
 
 (defun live-title (e s fps)
-  (format nil "cl-piston — ~,0f rpm · ~,1f° ATDC · ~,3fx · ~,0f fps~@[ · paused~]"
-          (state-rpm s) (/ (* 180 (engine-state-theta s)) pi)
-          *live-speed* fps *live-paused*))
+  (format nil "cl-piston — ~,0f rpm · throttle ~,0f% · ~,2f bar IMEP · ~,3fx~@[ · paused~]"
+          (state-rpm s) (* 100 *live-throttle*)
+          (/ (state-imep e s) 1d5) *live-speed* *live-paused*))
 
 (defun run-live (&key (engine *engine*) (width 1100) (height 820)
                       (title "cl-piston"))
@@ -187,8 +196,10 @@ Returns the engine state, so a session can keep poking at it afterwards."
                       ;; see between two pictures.
                       (unless *live-paused*
                         (run-engine! engine *live-state* (* dt *live-speed*)
-                                     :torque-args
-                                     (list :applied (if *live-drive*
+                                     :controls
+                                     (list :throttle *live-throttle*
+                                           :ignition *live-ignition*
+                                           :applied (if *live-drive*
                                                         *live-drive-torque*
                                                         0.0d0)
                                            :load (if *live-brake*
@@ -214,6 +225,8 @@ Returns the engine state, so a session can keep poking at it afterwards."
                                        :paused *live-paused*
                                        :drive *live-drive*
                                        :brake *live-brake*
+                                       :throttle *live-throttle*
+                                       :ignition *live-ignition*
                                        :keys *live-help*)
                       (glfw:swap-buffers)
                       (glfw:poll-events)

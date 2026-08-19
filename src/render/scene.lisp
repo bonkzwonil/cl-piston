@@ -268,18 +268,29 @@ building the renderer before the thermodynamics."
           (with-offscreen (o width height)
             (let ((sc (make-engine-scene engine))
                   (h (make-hud))
-                  (st (make-state :rpm 2400 :theta 2.1d0)))
+                  (st (make-state :engine engine :rpm 6500)))
               (unwind-protect
                    (let ((cam (frame-engine-camera engine :width width
                                                           :height height)))
+                     ;; Run it first, so the panel is showing a *running*
+                     ;; engine rather than a set of zeros — the readouts
+                     ;; come from completed cycles and there have to be
+                     ;; some.  Then stop on a moment mid-combustion, which
+                     ;; is the one the picture is worth taking at.
+                     (run-engine! engine st 0.30d0 :controls '(:throttle 0.90d0))
+                     (loop repeat 60000
+                           until (engine-state-burning st)
+                           do (run-engine! engine st 2.0d-5
+                                           :controls '(:throttle 0.90d0)))
+                     (run-engine! engine st 1.5d-4 :controls '(:throttle 0.90d0))
                      (bind-offscreen o)
                      (gl:clear-color 0.03 0.033 0.04 1.0)
                      (gl:clear :color-buffer-bit :depth-buffer-bit)
                      (draw-engine sc engine (engine-state-theta st) cam
                                   :section 0.0d0)
                      (draw-engine-hud h engine st width height
-                                      :fps 60.0 :speed 0.25 :section 0.0d0
-                                      :drive t)
+                                      :fps 60.0 :speed 0.002 :section 0.0d0
+                                      :throttle 0.90d0)
                      (gl:finish)
                      (capture-offscreen o path)
                      (format t "~&~a  the window, telemetry and keys~%"

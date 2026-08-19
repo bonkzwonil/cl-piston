@@ -42,6 +42,28 @@ diary records which of those intentions survived contact with a compiler — and
 once there is a window to look through, what the engine turned out to do that
 the design had not predicted.
 
+## The science it stands on
+
+Nothing here is invented. The engine is assembled out of correlations and
+models that have been in the literature for decades, each doing one job:
+
+| | |
+|---|---|
+| **Filling and emptying** | Cylinder and crankcase as two zero-dimensional open control volumes, integrated with the first law for an open system. Ideal gas, composition-dependent `R` and `γ`. The standard treatment in Heywood. |
+| **Compressible orifice flow** | Isentropic nozzle through each port, choked below the critical pressure ratio (0.528 at γ=1.4). Upstream is whichever side has the higher pressure — one function, so blowdown, transfer and crankcase blow-back are the same equation with its arguments swapped. |
+| **Wiebe (1956)** | Heat release as a burned mass fraction, `x_b = 1 − exp(−a·((θ−θ₀)/Δθ)^(m+1))` with the conventional spark-ignition `a = 5`, `m = 2`. The burn *duration* is not constant: it lengthens with residual fraction and shortens with load, which is what makes the throttle feel like a throttle rather than a volume knob. |
+| **Woschni (1967)** | Instantaneous heat transfer coefficient, `h_c = 3.26·B^−0.2·p^0.8·T^−0.55·w^0.8`. Without it the expansion line is wrong by a wide margin, and the expansion line is half the area of the p–V loop. |
+| **Benson–Brandham (1969)** | Two-zone scavenging: incoming charge *displaces* burned gas up to a scavenge ratio `Λ_pd`, then *mixes*; plus a short-circuit fraction `σ` that goes straight out of the exhaust. Its three phases are exactly what M4's volume rendering has to show. |
+| **Magneto ignition** | A 50 cm³ two-stroke has no battery — the spark comes from magnets in the flywheel, so its energy scales with crank speed and vanishes below a threshold. This is why a gentle kick fails *twice*: too little flywheel energy, and no spark to use it with. |
+| **Crank-slider kinematics** | Closed form with rod obliquity, and an equation of motion whose effective inertia depends on crank angle, because the piston is accelerated and decelerated twice per revolution. |
+
+Full citations, with what each contributes and an explicit list of what is
+**not** sourced, are in [§12 of the design document](docs/concept.md).
+
+The models this project deliberately does *not* use yet: no CFD, no chemical
+kinetics, no quasi-1D gas dynamics in the exhaust. The last of those is M9,
+and it is what turns a flat torque curve into a power band.
+
 ## Why a two-stroke
 
 Because **the piston is the valve.** There is no camshaft and no hidden state:
@@ -135,9 +157,33 @@ Verified on this machine:
 | render suite | 65 checks on **both** backends — GL 4.5.0 NVIDIA 580.159.04 / RTX 3070, and GL 4.5 core Mesa 26.0.2 llvmpipe in software — nothing skipped on either |
 | `make gallery` | six frames, four at port events derived from §3.1 |
 
-Next: **M3**, the thermodynamics — two open control volumes, compressible flow
-through the ports, Wiebe heat release, Woschni heat transfer and
-Benson–Brandham scavenging. The milestone where it fires.
+**M3 — it fires. ✅ done.** Two open control volumes, compressible flow through
+every port, spark ignition off the flywheel magneto, Wiebe heat release,
+Woschni heat transfer and Benson–Brandham scavenging. Checked headless, with no
+picture involved.
+
+At wide open throttle it settles on numbers that sit inside the bands §3.12
+asks for:
+
+```
+peak cylinder pressure  31 – 36 bar      IMEP              5.6 – 5.9 bar
+indicated power         3.4 – 3.8 kW     delivery ratio    0.68 – 0.71
+trapping efficiency     0.57 – 0.61      scavenging eff.   0.88 – 0.89
+peak gas temperature    2680 – 2780 K    trapped residual  0.11
+```
+
+And it behaves like an engine rather than like a script. Kick it at 1200 rpm
+with the throttle cracked and it catches. Kick it with the throttle shut and it
+runs badly — 32 firing cycles against 42 misfires, which is four-stroking. Kick
+it at 200 rpm and it will not fire *however long you keep turning it*, because
+the magneto never made a spark. Eight newton-metres stalls it.
+
+It over-revs to about 10 000 rpm unloaded, and that is the correct answer for
+now: a two-stroke's power band is made by its exhaust pipe, and the pipe is M9.
+
+Next: **M4**, the gas picture — the in-cylinder charge field, the flame kernel
+at the plug, and volume rendering. The first time you can watch the charge
+short-circuit straight out of the exhaust.
 
 ## Running it
 

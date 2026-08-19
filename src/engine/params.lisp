@@ -113,6 +113,46 @@ open-area curve must converge to and a test compares the two."
   (friction-viscous 0.0d0 :type f64)    ; N m s / rad
   (friction-windage 0.0d0 :type f64)    ; N m s^2 / rad^2
   (ports nil :type list)
+  ;; --- the working fluid and what is burned in it (§3.4, §3.5)
+  ;;
+  ;; The charge is treated as air carrying fuel vapour, which is what a
+  ;; 0D model can honestly claim: it has one pressure and one temperature
+  ;; per volume, so it cannot have a fuel that is anywhere in particular.
+  ;; §5.9 records the same decision from the other end — the carburettor
+  ;; is deferred and the mixture simply arrives prepared.
+  (afr 13.0d0 :type f64)                ; air:fuel by mass.  13, not 14.7:
+                                        ; a two-stroke runs rich, partly to
+                                        ; cool the piston with fuel it does
+                                        ; not burn
+  (fuel-lhv 44.0d6 :type f64)           ; J/kg, petrol
+  (ambient-pressure 101325.0d0 :type f64)
+  (ambient-temperature 293.0d0 :type f64)
+  (exhaust-pressure 101325.0d0 :type f64) ; M9 replaces this with a pipe
+  (wall-temperature 450.0d0 :type f64)  ; one effective figure for §3.6
+  (crankcase-wall-temperature 340.0d0 :type f64)
+  ;; --- ignition (§3.5).  Timing is a control; the rest is the machine.
+  (ignition-advance 0.349d0 :type f64)  ; radians BTDC, 20°
+  (spark-min-omega 26.0d0 :type f64)    ; rad/s below which the magneto
+                                        ; makes no usable spark — about
+                                        ; 250 rpm.  §3.5's second reason a
+                                        ; gentle kick fails.
+  (misfire-residual 0.45d0 :type f64)   ; trapped burned fraction above
+                                        ; which the kernel will not take
+  (ignition-delay 0.10d0 :type f64)     ; radians at the reference state
+  (burn-duration 0.79d0 :type f64)      ; radians, 45° at the reference
+  ;; What fraction of a cylinder-full of ambient air this engine actually
+  ;; traps when it is working properly — its charging efficiency at wide
+  ;; open throttle.  It is the *reference* the burn duration of §3.5 is
+  ;; normalised against, and getting it wrong is subtle: normalise against
+  ;; a full cylinder instead and every burn comes out long, because a
+  ;; two-stroke never traps a full cylinder and the load term then reads
+  ;; wide-open throttle as though it were part load.
+  (nominal-charge 0.42d0 :type f64)
+  (burn-residual-sensitivity 2.0d0 :type f64)  ; k_r in §3.5
+  (burn-load-exponent 0.30d0 :type f64)        ; n in §3.5
+  ;; --- scavenging (§3.8), the two fitted numbers that make it Schnürle
+  (scavenge-displacement 0.55d0 :type f64)  ; Λ_pd — displacement up to here
+  (short-circuit 0.16d0 :type f64)          ; σ — straight out of the pipe
   ;; --- dimensions nothing in the physics reads, and which are engine
   ;; dimensions all the same.  §2.1 says there is one parameter block and
   ;; that the mesh builder reads *it* rather than a copy, so these live
@@ -150,6 +190,16 @@ open-area curve must converge to and a test compares the two."
           (recip-mass-g 120.0d0) (flywheel-inertia 5.0d-3)
           (friction-static 0.15d0) (friction-viscous 2.0d-4)
           (friction-windage 1.5d-6)
+          (afr 13.0d0) (fuel-lhv 44.0d6)
+          (ambient-pressure 101325.0d0) (ambient-temperature 293.0d0)
+          (exhaust-pressure 101325.0d0)
+          (wall-temperature 450.0d0) (crankcase-wall-temperature 340.0d0)
+          (ignition-advance-deg 20.0d0) (spark-min-rpm 250.0d0)
+          (misfire-residual 0.45d0) (ignition-delay-deg 6.0d0)
+          (burn-duration-deg 45.0d0) (burn-residual-sensitivity 2.0d0)
+          (nominal-charge 0.42d0)
+          (burn-load-exponent 0.30d0)
+          (scavenge-displacement 0.55d0) (short-circuit 0.16d0)
           (piston-compression-height-mm 16.0d0) (piston-length-mm 34.0d0)
           (barrel-radius-mm 32.0d0) (fin-radius-mm 45.0d0) (fin-count 8)
           (flywheel-radius-mm 55.0d0) (flywheel-width-mm 22.0d0)
@@ -196,6 +246,22 @@ different engine from the one the box claims."
      :friction-static (float friction-static 1.0d0)
      :friction-viscous (float friction-viscous 1.0d0)
      :friction-windage (float friction-windage 1.0d0)
+     :afr (float afr 1.0d0) :fuel-lhv (float fuel-lhv 1.0d0)
+     :ambient-pressure (float ambient-pressure 1.0d0)
+     :ambient-temperature (float ambient-temperature 1.0d0)
+     :exhaust-pressure (float exhaust-pressure 1.0d0)
+     :wall-temperature (float wall-temperature 1.0d0)
+     :crankcase-wall-temperature (float crankcase-wall-temperature 1.0d0)
+     :ignition-advance (/ (* pi (float ignition-advance-deg 1.0d0)) 180.0d0)
+     :spark-min-omega (/ (* 2.0d0 pi (float spark-min-rpm 1.0d0)) 60.0d0)
+     :misfire-residual (float misfire-residual 1.0d0)
+     :ignition-delay (/ (* pi (float ignition-delay-deg 1.0d0)) 180.0d0)
+     :burn-duration (/ (* pi (float burn-duration-deg 1.0d0)) 180.0d0)
+     :nominal-charge (float nominal-charge 1.0d0)
+     :burn-residual-sensitivity (float burn-residual-sensitivity 1.0d0)
+     :burn-load-exponent (float burn-load-exponent 1.0d0)
+     :scavenge-displacement (float scavenge-displacement 1.0d0)
+     :short-circuit (float short-circuit 1.0d0)
      :ports ports
      :piston-compression-height comp-h
      :piston-length pist-l

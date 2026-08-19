@@ -434,10 +434,12 @@ Returns (values width height), the same numbers HUD-PANEL-SIZE gives."
     ("RIGHT DRAG" . "PAN")
     ("WHEEL" . "ZOOM")
     :rule
-    ("UP / DOWN" . "DRIVE / BRAKE")
+    ("0 - 9" . "THROTTLE")
+    ("I" . "IGNITION ON/OFF")
+    ("UP / DOWN" . "KICK / BRAKE")
     ("SPACE" . "PAUSE")
     ("+ / -" . "TIME")
-    ("R" . "RESET TO TDC")
+    ("R" . "RESET")
     :rule
     ("S" . "SECTION ON/OFF")
     (", / ." . "MOVE THE CUT")
@@ -466,15 +468,18 @@ most of why."
         (format nil "~D%" (max 1 (round (* 100 (/ open full))))))))
 
 (defun engine-hud-rows (e s &key (fps 0.0) (speed 1.0) section paused
-                                 drive brake)
+                                 drive brake (throttle 0.0) (ignition t))
   "The telemetry panel's rows.
 
 Every number is read from the model on the spot rather than accumulated
 by the caller — §2.1 applies to the readout as much as to the picture,
 and a HUD that kept its own running totals would be a second, quieter
 simulation that could disagree with the first."
-  (let ((theta (engine-state-theta s))
-        (omega (engine-state-omega s)))
+  (let* ((theta (engine-state-theta s))
+         (omega (engine-state-omega s))
+         (pc (cylinder-pressure e s))
+         (pk (crankcase-pressure e s))
+         (cycles (+ (engine-state-fires s) (engine-state-misfires s))))
     ;; Integers as ~D over ~,0F: the latter prints "2400." and a trailing
     ;; point with nothing after it reads as a typo on every frame.
     (list (cons "RPM" (format nil "~D" (round (state-rpm s))))
@@ -490,10 +495,40 @@ simulation that could disagree with the first."
           (cons "INERTIA" (format nil "~,2F G M2" (* 1d3 (effective-inertia e theta))))
           (cons "ENERGY" (format nil "~,2F J" (kinetic-energy e s)))
           :rule
+          :rule
+          ;; The two pressures, which is the whole of §3.4 on two lines: a
+          ;; two-stroke works with the top of the piston and breathes with
+          ;; the bottom, and the two are exactly out of phase.
+          (cons "CYLINDER" (format nil "~,1F BAR" (/ pc 1d5)))
+          (cons "CRANKCASE" (format nil "~,2F BAR" (/ pk 1d5)))
+          (cons "GAS TEMP" (format nil "~D K" (round (state-cyl-temp s))))
+          (cons "BURNED" (format nil "~D%"
+                                 (round (* 100 (state-burned-fraction s)))))
+          (cons "COMBUSTION" (cond ((engine-state-burning s) "BURNING")
+                                   ((not ignition) "NO SPARK")
+                                   ((not (spark-fires-p e omega)) "NO MAGNETO")
+                                   (t "-")))
+          :rule
           (cons "EXHAUST" (port-readout e theta :exhaust))
           (cons "TRANSFER" (port-readout e theta :transfer))
           (cons "INLET" (port-readout e theta :inlet))
           :rule
+          ;; The last completed cycle: what it made, and §3.8's three
+          ;; numbers for how well it breathed while making it.
+          (cons "IMEP" (format nil "~,2F BAR" (/ (state-imep e s) 1d5)))
+          (cons "POWER" (format nil "~,2F KW"
+                                (/ (state-indicated-power e s) 1d3)))
+          (cons "PEAK" (format nil "~,1F BAR"
+                               (/ (engine-state-last-peak-pressure s) 1d5)))
+          (cons "DELIVERY" (format nil "~,2F" (state-delivery-ratio e s)))
+          (cons "TRAPPING" (format nil "~,2F" (state-trapping-efficiency s)))
+          (cons "SCAVENGE" (format nil "~,2F" (state-scavenging-efficiency s)))
+          (cons "MISFIRE" (if (zerop cycles) "-"
+                              (format nil "~D%"
+                                      (round (* 100 (/ (engine-state-misfires s)
+                                                       cycles))))))
+          :rule
+          (cons "THROTTLE" (format nil "~D%" (round (* 100 throttle))))
           (cons "TIME" (format nil "~,4FX" speed))
           (cons "SECTION" (if section (format nil "~,1F MM" (* 1d3 section)) "OFF"))
           (cons "STATE" (cond (paused "PAUSED")
@@ -504,7 +539,8 @@ simulation that could disagree with the first."
           (cons "FPS" (format nil "~D" (round fps))))))
 
 (defun draw-engine-hud (h e s vw vh &key (fps 0.0) (speed 1.0) section
-                                         paused drive brake (keys t))
+                                         paused drive brake (keys t)
+                                         (throttle 0.0) (ignition t))
   "Both panels, plus the exhaust-opening bar along the bottom."
   (declare (type hud h))
   (let ((theta (engine-state-theta s)))
@@ -512,7 +548,8 @@ simulation that could disagree with the first."
     (multiple-value-bind (w ht)
         (hud-panel h 14.0 14.0
                    (engine-hud-rows e s :fps fps :speed speed :section section
-                                        :paused paused :drive drive :brake brake)
+                                        :paused paused :drive drive :brake brake
+                                        :throttle throttle :ignition ignition)
                    :title "ENGINE" :scale 2.0)
       (declare (ignore w))
       (when keys
@@ -525,6 +562,11 @@ simulation that could disagree with the first."
            (frac (/ (port-area e p theta) (port-full-area p))))
       (hud-text h 14.0 (- vh 32.0) "EXHAUST OPEN" :scale 1.5
                 :r 0.58 :g 0.63 :b 0.70)
-      (hud-bar h 14.0 (- vh 19.0) (min 340.0 (- vw 28.0)) 9.0 frac
+      (hud-bar h 14.0 (- vh 19.0) (min 300.0 (- vw 28.0)) 9.0 frac
                0.86 0.42 0.18))
+    ;; and the throttle, because §8.2's control should be visible even
+    ;; before there is a slide to see moving (§5.9)
+    (let ((x (max 330.0 (- vw 250.0))))
+      (hud-text h x (- vh 32.0) "THROTTLE" :scale 1.5 :r 0.58 :g 0.63 :b 0.70)
+      (hud-bar h x (- vh 19.0) 200.0 9.0 throttle 0.35 0.72 0.45))
     (hud-draw h vw vh)))

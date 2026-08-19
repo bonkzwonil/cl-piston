@@ -26,6 +26,9 @@
    ;; cycle integrates.  Nothing earlier may refer to anything later.
    (:file "engine/params")
    (:file "engine/geom")
+   (:file "engine/gas")
+   (:file "engine/ignition")
+   (:file "engine/scavenge")
    (:file "engine/cycle"))
   :in-order-to ((test-op (test-op "cl-piston/test"))))
 

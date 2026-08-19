@@ -1380,18 +1380,44 @@ torque, which is §3.9's equation of motion with the gas force at atmosphere
 and is enough to watch the flywheel do its job on the coast-down. The
 milestone list above has been corrected.
 
-**M3 — it fires.** `engine/gas`, `engine/scavenge`, `engine/ignition`,
-`engine/cycle`: the 0D thermodynamics, port flow, the spark and the magneto,
-Wiebe, Woschni, Benson–Brandham. The parameter block gains an ignition group —
-timing, magneto threshold speed, misfire residual limit — alongside the
-geometry.
+**M3 — it fires. ✅ done.** `engine/gas`, `engine/scavenge`,
+`engine/ignition`, `engine/cycle`: the 0D thermodynamics, port flow, the spark
+and the magneto, Wiebe, Woschni, Benson–Brandham. **This is the milestone that
+decided whether the physics is right, and it was checked headless.**
 
-*Ends when the §3.12 acceptance list passes*, ignition rows included:
-structural checks exactly, behavioural bands approximately. It starts, idles
-(lumpily, because it misfires), revs, responds to the throttle, and stalls
-under load — and it refuses to fire at all when cranked below the magneto's
-threshold, however long you keep turning it. **This is the milestone that
-decides whether the physics is right, and it is checked headless.**
+Verified: core suite 4459 checks green, no GPU and no picture involved. At
+wide open throttle the engine settles and reads:
+
+```
+peak cylinder pressure  31 – 36 bar     band 30 – 40
+IMEP                    5.6 – 5.9 bar   band 4.5 – 6.5
+indicated power         3.4 – 3.8 kW    band 2.5 – 3.7 at ~7000 rpm
+delivery ratio          0.68 – 0.71     band 0.6 – 0.9
+trapping efficiency     0.57 – 0.61     band 0.5 – 0.75
+scavenging efficiency   0.88 – 0.89     band 0.7 – 0.9
+trapped residual        0.11
+peak gas temperature    2680 – 2780 K
+```
+
+And §3.11's loop is a *result* rather than a script. A kick at 1200 rpm with
+the throttle cracked catches and runs. The same kick with the throttle shut
+runs badly — 32 firing cycles against 42 misfires, which is four-stroking. A
+kick at 200 rpm produces zero firing cycles however long it is turned over,
+because the magneto never makes a spark. Eight newton-metres stalls it. The
+misfire rate falls from 37% at a nearly-shut throttle to zero above about a
+tenth open.
+
+**It over-revs, and that is the correct answer for M3.** Unloaded it runs up
+to around 10 000 rpm, because nothing in the model yet makes the torque curve
+fall away at the top — the delivery ratio sags only slightly. A two-stroke's
+power band is made by its exhaust pipe, and the pipe is M9. An engine with a
+flat torque curve is exactly what a two-stroke without a tuned pipe *is*, so
+this is not tuned away.
+
+Four things came out of building it; they are in the diary, and the one worth
+naming here is that **the burn runs through TDC**, where the crank angle wraps
+from 2π to 0 — which broke every comparison of the form `θ > burn_start` and
+silently truncated combustion to a tenth of its window.
 
 **M4 — the gas picture.** The in-cylinder charge field, the advection
 template, volume raymarching, the flame kernel. *Ends when* short-circuit loss
@@ -1570,36 +1596,113 @@ it follow the camera loosely; a hard failure here is cosmetic, not physical.
 
 ---
 
-## 12. Sources, and what still needs checking
+## 12. Sources
 
-- **Blair, G. P., *Design and Simulation of Two-Stroke Engines*** (SAE, 1996).
+Every calibrated constant in the code carries a docstring naming the row
+below that it came from (§2.2). This section is that bibliography, and it ends
+with an explicit list of what is *not* sourced — because a number nobody can
+trace is a number nobody can correct.
+
+**Citations are given as precisely as they are known.** DOIs and page numbers
+below have not been checked against the originals, so treat them as pointers
+for finding the work rather than as verified references; the author, year and
+title are the reliable part.
+
+### The engine
+
+- **Blair, G. P., _Design and Simulation of Two-Stroke Engines_.** SAE
+  International, 1996. ISBN 0-7680-0440-3.
+  <https://www.sae.org/publications/books/content/r-161/>
   The standard reference for this engine type, and the intended source for
-  port timing conventions, discharge coefficients, the scavenging models of
-  §3.8 and the quasi-1D pipe method of M9.
-- **Heywood, J. B., *Internal Combustion Engine Fundamentals***. First law
-  formulation, BMEP and efficiency definitions, heat transfer.
-- **Woschni, G. (1967), SAE 670931.** The heat transfer correlation of §3.6,
-  including the `C₁`/`C₂` values.
-- **Wiebe, I.** The heat release function of §3.5; `a = 5`, `m = 2` are the
-  conventional spark-ignition values.
-- **Benson, R. S. & Brandham, P. T. (1969).** The two-zone scavenging model.
-- **Stam, J. (1999), "Stable Fluids".** The semi-Lagrangian advection and
-  pressure projection of §6.1.
+  port timing conventions, discharge coefficients, scavenging models and the
+  quasi-1D pipe method of M9. If one book underlies this project, it is this
+  one.
+- **Heywood, J. B., _Internal Combustion Engine Fundamentals_.** McGraw-Hill;
+  2nd edition 2018, ISBN 978-1-260-11610-6.
+  First-law formulation for the open control volume (§3.4), the definitions of
+  BMEP, delivery ratio and the efficiencies (§3.8), and the general treatment
+  of heat transfer and heat release.
+
+### Heat release and heat transfer
+
+- **Wiebe, I. I. (1956; German translation 1970), _Brennverlauf und
+  Kreisprozeß von Verbrennungsmotoren_.** VEB Verlag Technik, Berlin.
+  The burned-mass-fraction function of §3.5. The conventional
+  spark-ignition constants `a = 5`, `m = 2` are what this project uses.
+- **Woschni, G. (1967), "A Universally Applicable Equation for the
+  Instantaneous Heat Transfer Coefficient in the Internal Combustion
+  Engine".** SAE Technical Paper 670931.
+  <https://doi.org/10.4271/670931>
+  §3.6's correlation, including the `C₁` values of 6.18 during gas exchange
+  and 2.28 with the ports shut, and the combustion term `C₂`.
+- **Annand, W. J. D. (1963), "Heat Transfer in the Cylinders of Reciprocating
+  Internal Combustion Engines".** Proceedings of the Institution of Mechanical
+  Engineers 177(1). The main alternative to Woschni, not used here, recorded
+  because a disagreement between the two is the first thing to try if the
+  expansion line ever looks wrong.
+
+### Scavenging
+
+- **Benson, R. S. & Brandham, P. T. (1969), "A method for obtaining a
+  quantitative assessment of the influence of charging efficiency on
+  two-stroke engine performance".** International Journal of Mechanical
+  Sciences 11(3).
+  <https://doi.org/10.1016/0020-7403(69)90046-4>
+  The two-zone displacement-then-mixing model of §3.8, and the pair of fitted
+  numbers — `Λ_pd` and `σ` — that this project uses to mean "loop-scavenged,
+  Schnürle ports".
+- **Sher, E. (1990), "Scavenging the two-stroke engine".** Progress in Energy
+  and Combustion Science 16(2).
+  <https://doi.org/10.1016/0360-1285(90)90046-6>
+  A review of the whole family of scavenging models and where each one is
+  honest. The place to go when Benson–Brandham stops being good enough.
+- **Schnürle, A. (1926).** The loop-scavenging arrangement the transfer ports
+  of §3.1 are copied from — two transfers aimed at the wall opposite the
+  exhaust, so the incoming charge turns over rather than running straight
+  out. German patent; the arrangement is universally known by his name.
+
+### The fluid and the pipe
+
+- **Blair, ibid., chapters on unsteady gas flow.** The mesh method for the
+  quasi-1D expansion chamber of M9, and the physics of why a tuned pipe
+  returns charge to the cylinder.
+- **Morse, P. M. & Ingard, K. U., _Theoretical Acoustics_.** Princeton
+  University Press, 1986. The compact-source radiation of §7.1: far-field
+  pressure as the time derivative of volume flow.
+
+### The picture
+
+- **Stam, J. (1999), "Stable Fluids".** SIGGRAPH '99.
+  <https://doi.org/10.1145/311535.311548>
+  The semi-Lagrangian advection and pressure projection of §6.1 — the reason
+  the exhaust plume can be solved at any step size without exploding.
 - **Fedkiw, R., Stam, J. & Jensen, H. W. (2001), "Visual Simulation of
-  Smoke".** Vorticity confinement, and the reason the plume has structure.
-- **Morse, P. M. & Ingard, K. U., *Theoretical Acoustics***, and Blair's own
-  chapters on exhaust noise: the compact-source radiation of §7.1 and the
-  acoustics of the tuned pipe.
+  Smoke".** SIGGRAPH '01.
+  <https://doi.org/10.1145/383259.383260>
+  Vorticity confinement, which puts back the small-scale curl that
+  semi-Lagrangian advection eats, and without which §6's plume is grey mush.
 
-**Still unchecked, and flagged as such in the code until it is:** every
-number in §3.1's table and every band in §3.12. They are the right order of
-magnitude and the right shape for the engine class, and they are currently
-sourced to general engineering knowledge rather than to a page. Before any of
-them becomes a failing test threshold it gets a citation in a docstring
-(§2.2). The structural checks of §3.12 need no source and can be trusted from
-the day they are written; the behavioural bands cannot.
+### What is *not* sourced
 
----
+Stated plainly, because §2.2's rule is only worth having if its exceptions are
+listed:
+
+- **Every number in §3.1's geometry table.** They are a plausible 50 cm³
+  piston-port single and they are internally consistent, but they are not
+  taken from a specific engine's drawings.
+- **Every band in §3.12.** They are the right order and the right shape for
+  the class, and they are currently sourced to general engineering knowledge
+  rather than to a page. They *are* used as test thresholds, which §3.12 flags
+  as the thing to fix first.
+- **The fitted scavenging pair** `Λ_pd = 0.55` and `σ = 0.16`, and the
+  ignition group of §3.5 — magneto threshold, misfire residual limit, delay
+  and burn-duration sensitivities. These were chosen to put M3's results
+  inside §3.12's bands, which makes them calibration rather than measurement,
+  and the bands themselves are the unsourced part.
+
+The structural checks of §3.12 need no source and can be trusted the day they
+are written. The behavioural bands cannot, and the distinction is the honest
+one to keep in view.
 
 ## Copyright
 

@@ -46,6 +46,14 @@
    #:engine-web-radius #:engine-web-width
    #:engine-crankpin-radius #:engine-journal-radius
    #:crown-tdc-height #:port-window-top #:skirt-bottom-height
+   #:engine-afr #:engine-fuel-lhv #:engine-ambient-pressure
+   #:engine-ambient-temperature #:engine-exhaust-pressure
+   #:engine-wall-temperature #:engine-crankcase-wall-temperature
+   #:engine-ignition-advance #:engine-spark-min-omega
+   #:engine-misfire-residual #:engine-ignition-delay
+   #:engine-burn-duration #:engine-burn-residual-sensitivity
+   #:engine-burn-load-exponent #:engine-nominal-charge
+   #:engine-scavenge-displacement #:engine-short-circuit
    ;; engine/geom — §3.2 kinematics, §3.3 ports as areas
    #:pin-height #:piston-descent #:piston-descent-rate #:piston-descent-accel
    #:rod-angle #:piston-velocity #:piston-acceleration
@@ -55,6 +63,19 @@
    #:port-area #:port-open-p #:port-timing #:blowdown-angle
    #:port-table #:make-port-table #:port-table-area #:make-port-tables
    #:port-table-n #:port-table-areas #:port-table-port
+   ;; engine/gas — §3.4 the fluid, §3.5 heat release, §3.6/§3.7
+   #:+r-air+ #:+r-burned+ #:mixture-r #:gas-gamma #:gas-cv #:gas-cp
+   #:gas-pressure #:burned-fraction
+   #:critical-pressure-ratio #:orifice-mass-flow
+   #:wiebe #:wiebe-rate #:burn-duration-for
+   #:woschni-velocity #:woschni-coefficient #:chamber-area
+   ;; engine/ignition — §3.5 the spark and the magneto
+   #:spark-angle #:spark-strength #:spark-fires-p #:mixture-lights-p
+   #:ignition-delay-for
+   ;; engine/scavenge — §3.8 Benson–Brandham and the three numbers
+   #:scavenge-ratio #:exhaust-fresh-fraction #:short-circuit-flow
+   #:reference-mass #:delivery-ratio #:trapping-efficiency
+   #:scavenging-efficiency #:charging-efficiency
    ;; engine/cycle — §3.9 the equation of motion, and the step
    #:*max-crank-step* #:*max-time-step* #:+atmosphere+
    #:engine-state #:make-state #:engine-state-theta #:engine-state-omega
@@ -64,6 +85,20 @@
    #:gas-force #:gas-torque #:side-thrust #:rod-force
    #:friction-torque #:net-torque #:state-derivative
    #:choose-dt #:step-engine! #:run-engine!
+   #:cylinder-pressure #:crankcase-pressure #:state-burned-fraction
+   #:state-cyl-fresh #:state-cyl-burned #:state-cyl-temp
+   #:state-case-fresh #:state-case-burned #:state-case-temp
+   #:state-delivered #:state-work
+   #:engine-state-burning #:engine-state-burn-start #:engine-state-burn-duration
+   #:engine-state-burn-mass #:engine-state-residual
+   #:engine-state-trapped-fresh #:engine-state-trapped-total
+   #:engine-state-peak-pressure #:engine-state-last-peak-pressure
+   #:engine-state-last-work #:engine-state-last-delivered
+   #:engine-state-last-trapped-fresh
+   #:engine-state-fires #:engine-state-misfires
+   #:state-imep #:state-indicated-power #:state-delivery-ratio
+   #:state-trapping-efficiency #:state-scavenging-efficiency
+   #:*combustion-crank-step* #:burn-elapsed
 
    ;; render/png (system cl-piston/render)
    #:write-png #:crc32 #:adler32
