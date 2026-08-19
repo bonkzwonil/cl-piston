@@ -312,11 +312,24 @@ nothing else puts the driver on the loader path. Audio needs no wrapper here:
 
 ### Continuous integration
 
-`.forgejo/workflows/tests.yml` runs the core suite, the audio suite and the
-renderer in software on every push to `main` or a `milestone/**` branch. It
-needs no GPU, no sound card and no sound server — which is precisely the claim
-those two suites make, so the CI run is what keeps it true rather than
-aspirational.
+The same four suites run on both remotes, and the duplication is the point.
+
+`.forgejo/workflows/tests.yml` is the gate on day-to-day work: it runs on every
+push to `main` or a `milestone/**` branch, which is where every commit
+actually lands. `.github/workflows/tests.yml` runs on the release mirror, where
+pushes arrive by hand — so it fires rarely, and on a *different machine*. The
+upstream runs inside `node:20-bookworm`; GitHub runs on `ubuntu-latest`.
+Different distribution, different Mesa, different SBCL. A green run there says
+the project is not quietly depending on one container, which is the claim a
+release needs and the one the upstream cannot make about itself.
+
+Both split the work the same way. The `core` job takes the core suite and the
+audio suite and installs **no** graphics stack, no sound server and no sound
+card — which is precisely what those two suites claim to need, so the job is
+what keeps the claim true rather than aspirational. The `render` job has Mesa
+and GLFW, and takes the renderer plus the shipped binary's command line; the
+latter lives there because `cl-glfw3` opens `libglfw` when it is *loaded*, and
+putting it in `core` would quietly take away that job's whole argument.
 
 `make test-render-ci` is a separate target rather than an alias for
 `make test-render-mesa`, because the latter wraps itself in `guix shell` and
@@ -324,6 +337,10 @@ there is no guix inside a CI container. It also sets `CL_PISTON_REQUIRE_GL`,
 which turns "no GL context" from a skip into a failure: a container whose Mesa
 EGL driver is missing would otherwise pass having rendered nothing at all, and
 nobody looks twice at green.
+
+Neither runner has a display, so neither opens a window. `make test-app` calls
+`main` with an argument list; it checks argv, usage and exit codes, which is
+the half of the shipped binary that a release's own smoke test cannot reach.
 
 `make test-render` — the GPU path — only ever runs on a workstation. A green
 CI run is therefore a real result about the code and *not* a statement that

@@ -1,0 +1,178 @@
+# The core suite, the audio path, the renderer in software, and the
+# shipped binary's command line.
+#
+# Note which remote this actually runs on.  The canonical remote is a
+# self-hosted Git instance and this repository is a release mirror pushed
+# by hand, so this workflow fires on those pushes rather than on every
+# commit.  `.forgejo/workflows/tests.yml` is the same set of suites on the
+# upstream, and that is the one that gates day-to-day work.
+#
+# So why have it here at all, if it is the same suites on a rarer trigger?
+# Because it is a different machine.  The upstream runs everything inside
+# `node:20-bookworm`, and this runs on a GitHub `ubuntu-latest` image —
+# different distribution, different Mesa, different SBCL.  A green run
+# here says the project is not quietly depending on one container, which
+# is exactly the claim a release needs and the one the upstream cannot
+# make about itself.  It also means the mirror is checked at the moment a
+# tag arrives, rather than a release being the first thing anyone builds
+# here.
+#
+# Nothing needs a GPU: the renderer runs against Mesa's software
+# rasteriser, which is a real GL 4.5 core implementation.  A green run is
+# a real result about the shaders and *not* a statement that a window
+# opens on anybody's desktop — no runner has a display.
+
+name: tests
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push makes an older run irrelevant, except on main where the
+# result is a record rather than a check.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # The core and the audio path.  Neither needs a GPU, a graphics stack, a
+  # sound server or a sound card — the project claims exactly that, and
+  # this job is what keeps the claim true rather than aspirational.  Note
+  # what is deliberately *not* installed below.
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SBCL
+        run: sudo apt-get update && sudo apt-get install -y sbcl
+
+      # Keyed by a version bumped by hand rather than by date, so a cache
+      # hit means the same library versions and not merely a recent
+      # download.
+      - name: Cache Quicklisp
+        id: ql-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/quicklisp
+          key: quicklisp-${{ runner.os }}-v1
+
+      # Unconditional, and deliberately not skipped on a cache hit.
+      #
+      # `ql:add-to-init-file` writes ~/.sbclrc, and ~/.sbclrc is not under
+      # the cached path.  So a cache *miss* installs Quicklisp and wires it
+      # up, while a cache *hit* restores ~/quicklisp and leaves SBCL with
+      # no idea it is there — and every later step dies with "Package QL
+      # does not exist".  That failure cannot happen on the first run of a
+      # new cache key and is certain on the second, which is the worst
+      # shape a CI bug can have.
+      #
+      # Making the step idempotent rather than conditional demotes the
+      # cache to what it should always have been: an optimisation for the
+      # download, never a thing correctness depends on.
+      - name: Install Quicklisp
+        run: |
+          set -eu
+          if [ ! -f "$HOME/quicklisp/setup.lisp" ]; then
+            curl -fsSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+            sbcl --non-interactive \
+              --load /tmp/quicklisp.lisp \
+              --eval '(quicklisp-quickstart:install)'
+          fi
+          grep -qs 'quicklisp/setup.lisp' "$HOME/.sbclrc" 2>/dev/null ||
+            echo '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
+              >> "$HOME/.sbclrc"
+          # Prove it, here, where the message names the cause.
+          sbcl --non-interactive \
+            --eval '(format t "~&quicklisp dist ~a~%" (ql:dist-version "quicklisp"))'
+
+      - name: Core suite
+        run: make test
+
+      # Loads cl-piston/audio with no libpulse and no libasound installed
+      # above, which is a test in itself: the foreign declarations must
+      # resolve at *call* time, and nothing may call them unless the
+      # library actually loaded (§7.5).
+      - name: Audio suite
+        run: make test-audio
+
+  # The renderer against Mesa's software rasteriser, and the shipped
+  # binary's command line.  No GPU is involved and nothing is skipped.
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # libegl-mesa0 and libgl1-mesa-dri are the two that actually matter:
+      # libegl1 is only the loader, and without the Mesa driver behind it
+      # eglGetDisplay succeeds and every later call quietly does nothing.
+      # libglfw3 is for the command-line suite below, not for this one.
+      - name: Install SBCL and Mesa
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sbcl \
+            libegl1 libegl-mesa0 libgl1 libglx-mesa0 libgl1-mesa-dri \
+            libgbm1 mesa-utils \
+            libglfw3
+
+      - name: Cache Quicklisp
+        id: ql-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/quicklisp
+          key: quicklisp-${{ runner.os }}-v1
+
+      # Unconditional and idempotent, for the reason spelled out at length
+      # in the core job above.
+      - name: Install Quicklisp
+        run: |
+          set -eu
+          if [ ! -f "$HOME/quicklisp/setup.lisp" ]; then
+            curl -fsSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+            sbcl --non-interactive \
+              --load /tmp/quicklisp.lisp \
+              --eval '(quicklisp-quickstart:install)'
+          fi
+          grep -qs 'quicklisp/setup.lisp' "$HOME/.sbclrc" 2>/dev/null ||
+            echo '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
+              >> "$HOME/.sbclrc"
+          sbcl --non-interactive \
+            --eval '(format t "~&quicklisp dist ~a~%" (ql:dist-version "quicklisp"))'
+
+      # Report the software stack before running against it, so the log
+      # says which GL made the claim.
+      - name: Report the GL stack
+        run: |
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
+            eglinfo -B 2>/dev/null | head -20 || true
+
+      # test-render-ci sets CL_PISTON_REQUIRE_GL, which turns "no GL
+      # context" from a skip into a failure.  That is the whole point of
+      # having a separate CI target: a runner missing its EGL driver would
+      # otherwise pass this job having rendered nothing at all.
+      - name: Renderer suite (software rasteriser)
+        run: make test-render-ci
+
+      # Here rather than in the `core` job because cl-piston/app reaches
+      # cl-piston/live, and cl-glfw3 opens libglfw when it is *loaded* —
+      # this is the job that already has a graphics stack, and core's
+      # entire claim is that it needs none.  It opens no window and needs
+      # no GPU; what it checks is argv, usage and exit codes, which is the
+      # half of the shipped binary a release's own smoke test cannot reach.
+      - name: Command-line suite
+        run: make test-app-bare
+
+      # The frames the suite drew, kept when it fails.  This is a graphics
+      # project: the first question about a failed render test is what it
+      # looked like, and a log cannot answer it.
+      - name: Keep the frames
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-failure-frames
+          path: out/tests/
+          if-no-files-found: ignore
