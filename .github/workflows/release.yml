@@ -193,6 +193,24 @@ jobs:
     defaults:
       run:
         shell: pwsh
+    env:
+      # The Linux jobs reach the systems through `make`, whose first act is
+      # `export CL_SOURCE_REGISTRY := $(CURDIR):`.  Nothing on Windows goes
+      # through make — every step here calls sbcl directly — so ASDF has no
+      # idea the checkout exists and Quicklisp answers
+      # `System "cl-piston/app-test" not found`, which reads like a missing
+      # dependency rather than a missing search path.
+      #
+      # Set for the whole job rather than for the one step that needed it,
+      # so the next step added here cannot rediscover this.  (The binary
+      # build happens to be immune: scripts/build-binary.lisp pushes the
+      # checkout onto asdf:*central-registry* itself, because it has to
+      # work from a bare `sbcl --script` too.)
+      #
+      # The separator is `;` on Windows, not `:` — ASDF uses the platform's,
+      # and a trailing one means "then the default configuration", which is
+      # what keeps Quicklisp's own dists resolvable.
+      CL_SOURCE_REGISTRY: "${{ github.workspace }};"
     steps:
       - uses: actions/checkout@v4
 
@@ -335,7 +353,12 @@ jobs:
           # working directory is on the loader's search path; putting it on
           # PATH as well costs nothing and removes the question.
           $env:PATH = "$PWD;$env:PATH"
+          # Say where ASDF is looking before asking it to find anything, so
+          # that a search-path problem names itself instead of arriving as
+          # "system not found" three lines into a backtrace.
           sbcl --non-interactive `
+            --eval '(format t "~&CL_SOURCE_REGISTRY = ~s~%" (uiop:getenv "CL_SOURCE_REGISTRY"))' `
+            --eval '(unless (asdf:find-system "cl-piston" nil) (format *error-output* "~&cl-piston.asd is not on the source registry~%") (uiop:quit 1))' `
             --eval '(ql:quickload :cl-piston/app-test :silent t)' `
             --eval '(uiop:quit (if (fiveam:run! (quote cl-piston/app-test::app)) 0 1))'
 
