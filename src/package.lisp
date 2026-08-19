@@ -137,7 +137,7 @@
    #:charge-field-x0 #:charge-field-x1 #:charge-field-y0 #:charge-field-y1
    #:cf-index #:cf-cell-x #:cf-cell-y #:charge-region #:charge-velocity
    #:cell-region #:update-charge-regions
-   #:+region-solid+ #:+region-cylinder+ #:+region-crankcase+
+   #:+region-solid+ #:+region-cylinder+ #:+region-crankcase+ #:+region-exhaust+
    #:charge-step #:charge-seed #:charge-renormalise
    #:flame-radius #:plug-position #:*loop-gain*
    ;; render/camera — the orbit camera (§5.1)

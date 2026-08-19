@@ -865,6 +865,19 @@ match the model's actual masses. So the field never invents gas and never
 disagrees with the burned fraction or the trapped mass; it only distributes
 them.
 
+**The exhaust duct is drawn too.** The window through the barrel wall, and a
+little of the stub beyond it, carry gas — so charge is seen *going* out rather
+than ceasing to exist at the liner. It is deliberately outside the
+renormalisation: what is in the duct has already left the cylinder, and adding
+it back to the cylinder's total would count it twice. It is also normalised
+against its own peak rather than the cylinder's, because it holds around two
+per cent of what the cylinder does and on a shared scale it is invisible —
+which was the whole complaint that put it there.
+
+This is *not* the plume. §6 solves the air outside the engine and gives the
+exhaust somewhere to go; until M6 the duct is where the gas stops being
+visible.
+
 **Two dimensions, in the section plane, and painted rather than raymarched.**
 The field lives in z = 0 — the plane §5.3 already cuts on — so it is drawn onto
 the cut, blended over the metal behind. With the engine whole there is nothing
