@@ -35,7 +35,15 @@
   (solid-program 0 :type unsigned-byte)
   (background-program 0 :type unsigned-byte)
   (empty-vao 0 :type unsigned-byte)
-  (parts nil :type list))
+  (parts nil :type list)
+  ;; §5.4's gas, drawn on the section plane
+  (gas-program 0 :type unsigned-byte)
+  (gas-vao 0 :type unsigned-byte)
+  (gas-vbo 0 :type unsigned-byte)
+  (gas-tex 0 :type unsigned-byte)
+  (gas-w 0 :type fixnum)
+  (gas-h 0 :type fixnum)
+  (gas-scratch nil :type (or null f32v)))
 
 (defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0))
   "Put M on the GPU.  Requires a current context."
@@ -88,6 +96,111 @@ section, not from colouring parts to tell them apart.")
         (values (v3 (second m) (third m) (fourth m)) (fifth m))
         (values (v3 0.6 0.6 0.6) 0.4))))
 
+(defun setup-gas (s field)
+  "The quad the gas is painted on, and the texture it is painted from."
+  (declare (type scene s) (type charge-field field))
+  (let* ((x0 (charge-field-x0 field)) (x1 (charge-field-x1 field))
+         (y0 (charge-field-y0 field)) (y1 (charge-field-y1 field))
+         (verts (make-array 12 :element-type 'single-float
+                               :initial-contents
+                               (mapcar (lambda (x) (float x 1.0f0))
+                                       (list x0 y0  x1 y0  x1 y1
+                                             x0 y0  x1 y1  x0 y1))))
+         (vao (gl:gen-vertex-array))
+         (vbo (gl:gen-buffer))
+         (tex (gl:gen-texture))
+         (nx (charge-field-nx field)) (ny (charge-field-ny field)))
+    (gl:bind-vertex-array vao)
+    (gl:bind-buffer :array-buffer vbo)
+    (cffi:with-foreign-object (buf :float 12)
+      (dotimes (i 12) (setf (cffi:mem-aref buf :float i) (aref verts i)))
+      (%gl:buffer-data :array-buffer 48 buf :static-draw))
+    (gl:enable-vertex-attrib-array 0)
+    (gl:vertex-attrib-pointer 0 2 :float nil 8 (cffi:null-pointer))
+    (gl:bind-vertex-array 0)
+    (gl:bind-texture :texture-2d tex)
+    (gl:tex-image-2d :texture-2d 0 :rgba32f nx ny 0 :rgba :float
+                     (cffi:null-pointer))
+    ;; LINEAR, so a coarse field reads as gas rather than as a mosaic.  The
+    ;; field is deliberately coarse (§5.4) and interpolating it is honest:
+    ;; the model has one number per volume, so any structure between cells
+    ;; is invention either way — smooth invention at least looks like gas.
+    (gl:tex-parameter :texture-2d :texture-min-filter :linear)
+    (gl:tex-parameter :texture-2d :texture-mag-filter :linear)
+    (gl:tex-parameter :texture-2d :texture-wrap-s :clamp-to-edge)
+    (gl:tex-parameter :texture-2d :texture-wrap-t :clamp-to-edge)
+    (setf (scene-gas-vao s) vao (scene-gas-vbo s) vbo (scene-gas-tex s) tex
+          (scene-gas-w s) nx (scene-gas-h s) ny
+          (scene-gas-scratch s) (mkf32 (* 4 nx ny)))
+    s))
+
+(defun upload-charge (s field)
+  "Put the field on the GPU: fresh, burned, temperature, region."
+  (declare (type scene s) (type charge-field field))
+  (let* ((nx (charge-field-nx field)) (ny (charge-field-ny field))
+         (buf (scene-gas-scratch s))
+         (fr (charge-field-fresh field)) (bu (charge-field-burned field))
+         (tp (charge-field-temp field)) (rg (charge-field-region field)))
+    (dotimes (i (* nx ny))
+      (setf (aref buf (* 4 i)) (float (aref fr i) 1.0f0)
+            (aref buf (+ 1 (* 4 i))) (float (aref bu i) 1.0f0)
+            (aref buf (+ 2 (* 4 i))) (float (aref tp i) 1.0f0)
+            ;; the region itself, not merely gas-or-not: the shader draws
+            ;; the crankcase much more faintly, and needs to know which is
+            ;; which
+            (aref buf (+ 3 (* 4 i))) (float (aref rg i) 1.0f0)))
+    (gl:bind-texture :texture-2d (scene-gas-tex s))
+    (cffi:with-foreign-object (p :float (* 4 nx ny))
+      (dotimes (i (* 4 nx ny)) (setf (cffi:mem-aref p :float i) (aref buf i)))
+      (%gl:tex-sub-image-2d :texture-2d 0 0 0 nx ny :rgba :float p)))
+  s)
+
+(defun draw-gas (s e state field viewproj z)
+  "Paint the charge onto the section plane.  Blended, no depth writes.
+
+Every uniform is set *after* `use-program`, which is not a style point:
+setting a uniform on a program that is not current is a
+GL_INVALID_OPERATION, and the error surfaces at whichever call happens to
+check next rather than at the one that caused it."
+  (declare (type scene s) (type engine e) (type engine-state state)
+           (type charge-field field) (type mat4 viewproj) (type f64 z))
+  (let ((prog (scene-gas-program s))
+        (peak 0.0d0))
+    (let ((fr (charge-field-fresh field)) (bu (charge-field-burned field)))
+      (dotimes (i (length fr))
+        (setf peak (max peak (+ (aref fr i) (aref bu i))))))
+    (gl:use-program prog)
+    (%uniform-matrix prog "u_viewproj" viewproj)
+    (let ((loc (gl:get-uniform-location prog "u_z")))
+      (when (>= loc 0) (gl:uniformf loc (float z 1.0))))
+    (gl:enable :blend)
+    (gl:blend-func :src-alpha :one-minus-src-alpha)
+    (gl:depth-mask nil)
+    (gl:active-texture :texture0)
+    (gl:bind-texture :texture-2d (scene-gas-tex s))
+    (let ((loc (gl:get-uniform-location prog "u_field")))
+      (when (>= loc 0) (gl:uniformi loc 0)))
+    (let ((loc (gl:get-uniform-location prog "u_bounds")))
+      (when (>= loc 0)
+        (gl:uniformf loc (float (charge-field-x0 field) 1.0)
+                     (float (charge-field-y0 field) 1.0)
+                     (float (charge-field-x1 field) 1.0)
+                     (float (charge-field-y1 field) 1.0))))
+    (let ((loc (gl:get-uniform-location prog "u_peak")))
+      (when (>= loc 0) (gl:uniformf loc (float peak 1.0))))
+    (multiple-value-bind (px py) (plug-position e)
+      (let ((loc (gl:get-uniform-location prog "u_plug")))
+        (when (>= loc 0) (gl:uniformf loc (float px 1.0) (float py 1.0)))))
+    (let ((loc (gl:get-uniform-location prog "u_flame")))
+      (when (>= loc 0) (gl:uniformf loc (float (flame-radius e state) 1.0))))
+    (gl:bind-vertex-array (scene-gas-vao s))
+    (%gl:draw-arrays :triangles 0 6)
+    (gl:bind-vertex-array 0)
+    (gl:depth-mask t)
+    (gl:disable :blend)
+    (gl:use-program 0))
+  (values))
+
 (defun make-engine-scene (&optional (e *engine*))
   "Build every part of E and put it on the GPU.  Requires a context."
   (declare (type engine e))
@@ -96,7 +209,9 @@ section, not from colouring parts to tell them apart.")
                                          *solid-fragment-glsl*)
             :background-program (link-program *background-vertex-glsl*
                                               *background-fragment-glsl*)
+            :gas-program (link-program *gas-vertex-glsl* *gas-fragment-glsl*)
             :empty-vao (gl:gen-vertex-array))))
+    (setup-gas s (make-charge-field e))
     (setf (scene-parts s)
           (loop for (mesh fn mark)
                   in (list (list (make-crankcase-mesh e) #'static-matrix 0.0)
@@ -120,6 +235,10 @@ section, not from colouring parts to tell them apart.")
     (gl:delete-buffers (list (scene-part-vbo p) (scene-part-ebo p))))
   (gl:delete-program (scene-solid-program s))
   (gl:delete-program (scene-background-program s))
+  (gl:delete-program (scene-gas-program s))
+  (gl:delete-vertex-arrays (list (scene-gas-vao s)))
+  (gl:delete-buffers (list (scene-gas-vbo s)))
+  (gl:delete-textures (list (scene-gas-tex s)))
   (gl:delete-vertex-arrays (list (scene-empty-vao s)))
   (setf (scene-parts s) nil)
   (values))
@@ -140,7 +259,7 @@ section, not from colouring parts to tell them apart.")
     (when (>= loc 0)
       (gl:uniformf loc (v3x v) (v3y v) (v3z v)))))
 
-(defun draw-engine (s e theta camera &key section)
+(defun draw-engine (s e theta camera &key section charge state)
   "Draw the engine at crank angle THETA.  Requires a bound framebuffer
 and a viewport; the caller owns those, because the caller knows whether
 it is a window or an offscreen target.
@@ -187,7 +306,13 @@ engine.  Everything with z greater than it is discarded (§5.3)."
                            :unsigned-int (cffi:null-pointer)))
       (gl:bind-vertex-array 0)
       (gl:use-program 0)
-      (%gl:disable +gl-clip-distance0+)))
+      (%gl:disable +gl-clip-distance0+)
+      ;; §5.4's gas, last and blended, and only when the engine is open:
+      ;; the field lives in the section plane and with the engine whole
+      ;; there is nothing to see through.
+      (when (and charge state section)
+        (upload-charge s charge)
+        (draw-gas s e state charge viewproj (float section 1.0d0)))))
   (values))
 
 ;;; --------------------------------------------------------------------

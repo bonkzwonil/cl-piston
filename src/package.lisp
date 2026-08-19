@@ -150,6 +150,7 @@
    #:*solid-vertex-glsl* #:*solid-fragment-glsl*
    #:scene #:scene-part #:scene-parts #:scene-part-name
    #:make-engine-scene #:destroy-scene #:upload-mesh #:draw-engine
+   #:setup-gas #:upload-charge #:draw-gas
    #:render-engine-png #:*materials* #:render-gallery #:*gallery-directory* #:headless-frame
    #:draw-poster #:render-poster
    ;; render/hud — screen-space overlay (§5.7)
