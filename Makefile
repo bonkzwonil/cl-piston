@@ -18,13 +18,29 @@ GPU := guix shell nvda@580 --
 # LIBGL_ALWAYS_SOFTWARE then keeps Mesa off any hardware path.
 MESA := guix shell mesa -- env LIBGL_ALWAYS_SOFTWARE=1
 
+# The live window needs GLFW *and* the driver in one profile, and it needs
+# LD_LIBRARY_PATH set INSIDE that profile — $GUIX_ENVIRONMENT does not
+# exist until the shell has been entered, so setting it on the outside
+# silently expands to nothing.  Hence `sh -c` rather than `env`.
+WIN := guix shell glfw nvda@580 --
+
+# The PNG writer emits *stored* deflate blocks — a valid zlib stream that
+# needs no compressor, which is the right trade for a file a test writes
+# and reads back, and the wrong one for a gallery: a 1600x1200 frame comes
+# to 5.8 MB of essentially raw RGB.  So the gallery renders large and is
+# then converted, and only the JPEGs are committed.
+#
+# Note the binary is `convert`, not `magick`: this is ImageMagick 6.
+IM := guix shell imagemagick --
+JPEG_QUALITY ?= 90
+
 # Audio needs no wrapper on this box: libpulse-simple.so.0 is in the
 # system profile.  If that ever stops being true, the recipe is the same
 # trap as the GL one — LD_LIBRARY_PATH must be set *inside* the shell,
 # because $GUIX_ENVIRONMENT does not exist until it has been entered:
 #   guix shell pulseaudio -- sh -c 'LD_LIBRARY_PATH=$$GUIX_ENVIRONMENT/lib ...'
 
-SMOKE_PNG ?= out/m0-smoke.png
+SMOKE_PNG ?= out/m2-frame.png
 TONE_WAV  ?= out/m0-tone.wav
 
 # Make the systems findable without symlinking into
@@ -35,7 +51,7 @@ export CL_SOURCE_REGISTRY := $(CURDIR):
 
 .PHONY: all test test-audio test-render test-render-mesa test-render-ci \
         test-render-bare test-all smoke smoke-mesa tone sound-gallery \
-        repl clean
+        live gallery repl clean
 
 all: test
 
@@ -100,18 +116,19 @@ test-render-bare:
 ## the renderer in software.
 test-all: test test-audio test-render-mesa
 
-## smoke — M0's graphics half end to end: headless context, a real drawn
-## frame, PNG on disk.
+## smoke — one headless frame of the real engine, end to end.  M0's
+## sketch is gone; this draws render/mesh.lisp's parts through the same
+## path the window uses.
 smoke:
 	$(GPU) $(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/render :silent t)' \
-	  --eval '(pist:m0-smoke :path #p"$(SMOKE_PNG)")'
+	  --eval '(pist:headless-frame :path #p"$(SMOKE_PNG)")'
 
 ## smoke-mesa — the same frame in software, for comparing the two stacks.
 smoke-mesa:
 	$(MESA) $(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/render :silent t)' \
-	  --eval '(pist:m0-smoke :path #p"out/m0-smoke-mesa.png")'
+	  --eval '(pist:headless-frame :path #p"out/m2-smoke-mesa.png")'
 
 ## tone — M0's audio half end to end: synthesise, write a WAV, and play
 ## it.  **This one makes a noise**, which is the point: it is the only
@@ -129,6 +146,40 @@ sound-gallery:
 	$(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/audio :silent t)' \
 	  --eval '(pist:m0-tone :path #p"$(TONE_WAV)" :play nil)'
+
+## live — the interactive window (§8).  The window lists its keys on
+## stdout when it opens; `h` toggles that.
+##   left drag orbit · right drag pan · wheel zoom
+##   up/down drive/brake · space pause · +/- time compression
+##   s section on/off · , / . move the plane · r reset · q quit
+##
+## There is no combustion until M3, so the engine only turns while you
+## drive it — and the coast-down afterwards is §3.9's friction model with
+## the flywheel visibly doing its job.
+live:
+	$(WIN) sh -c 'LD_LIBRARY_PATH=$$GUIX_ENVIRONMENT/lib exec $(SBCL) \
+	  --eval "(ql:quickload :cl-piston/live :silent t)" \
+	  --eval "(pist:live-demo)" \
+	  --quit'
+
+## gallery — regenerate the documentation's images from the model.  Every
+## picture in the docs comes from here rather than from a screenshot, so
+## it cannot drift away from what the engine actually is.
+##
+## Rendered large and then converted: JPEG at 4:4:4, because these are
+## synthetic frames with hard edges between flat areas and chroma
+## subsampling puts coloured fringes on exactly the port outlines the
+## pictures exist to show.
+gallery:
+	$(GPU) $(SBCL) --non-interactive \
+	  --eval '(ql:quickload :cl-piston/render :silent t)' \
+	  --eval '(pist:render-poster :width 1140 :height 1500)' \
+	  --eval '(pist:render-gallery :width 1600 :height 1200)'
+	$(IM) sh -c 'for f in docs/images/*.png; do \
+	  convert "$$f" -quality $(JPEG_QUALITY) -sampling-factor 1x1 -strip \
+	          "$${f%.png}.jpg" || exit 1; done'
+	rm -f docs/images/*.png
+	@ls -la docs/images/
 
 repl:
 	sbcl --dynamic-space-size $(HEAP) \

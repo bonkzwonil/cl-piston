@@ -3,6 +3,19 @@
 **A two-stroke petrol engine, simulated well enough that it has to be
 started.**
 
+<p align="center">
+  <img src="docs/images/00-poster.jpg" width="520"
+       alt="A flat section through the engine: finned barrel, piston with its
+            rings, conrod running down to the crankpin on a centred crank web,
+            and the exhaust, transfer and inlet ports picked out in the
+            cylinder wall">
+</p>
+
+Every dimension in that picture comes from the same parameter block the
+physics reads. The crown sits where the crank angle puts it, and the ports are
+at the heights that decide when they open — so the drawing cannot show one
+engine while the simulation runs another.
+
 A ~50 cm³ air-cooled piston-ported single, in section, in 3D. The crank
 turns, the piston runs, the charge moves visibly from carburettor to
 crankcase to transfer ports to cylinder, burns, and leaves through the
@@ -85,9 +98,36 @@ Verified on this machine:
 | `make smoke` | `out/m0-smoke.png`, 720×900 |
 | `make tone` | 439.9 Hz measured against 440.0 asked, played through PulseAudio |
 
-Next: **M2**, the 3D renderer and the window — procedural meshes built from
-the parameter block above, an orbit camera and a section plane. The first time
-you can watch the mechanism turn.
+**M2 — the renderer and the window. ✅ done.** Every part is generated from the
+parameter block above: the barrel with its ports as real openings, the piston
+with its rings and gudgeon pin, the rod, the counterweighted crank, the
+flywheel and the case. An orbit camera, a movable section plane, and a GLFW
+window driven by the same `draw-engine` the headless gallery uses.
+
+![The crown uncovers the exhaust, 94.9° after top dead centre](docs/images/11-exhaust-opens.jpg)
+
+That is the frame the milestone exists for. The crown is level with the top
+edge of the exhaust window because the *same number* put both of them there —
+§3.1's port height feeds the flow solver and the mesh builder alike. A wrong
+port height is obvious here and nearly invisible in a table, which is why the
+renderer comes before the thermodynamics.
+
+There is no combustion yet, so the engine only turns while you drive it: hold
+the up arrow and watch it spin up, let go and watch the flywheel carry it down
+against §3.9's friction.
+
+Verified on this machine:
+
+| | |
+|---|---|
+| core suite | 4330 checks, no GPU and no sound card |
+| audio suite | 37 checks, no sound card opened |
+| render suite | 65 checks on **both** backends — GL 4.5.0 NVIDIA 580.159.04 / RTX 3070, and GL 4.5 core Mesa 26.0.2 llvmpipe in software — nothing skipped on either |
+| `make gallery` | six frames, four at port events derived from §3.1 |
+
+Next: **M3**, the thermodynamics — two open control volumes, compressible flow
+through the ports, Wiebe heat release, Woschni heat transfer and
+Benson–Brandham scavenging. The milestone where it fires.
 
 ## Running it
 
@@ -102,7 +142,9 @@ make test-render    # renderer, on the GPU
 make test-render-mesa   # the same suite in software on llvmpipe
 make test-all       # core + audio + software renderer
 
-make smoke          # a headless frame -> out/m0-smoke.png
+make smoke          # one headless frame -> out/m2-frame.png
+make gallery        # regenerate docs/images/ from the model
+make live           # the window: orbit, section, drive it by hand
 make tone           # synthesise, write out/m0-tone.wav, and play it
 make sound-gallery  # the same, without making a noise
 ```
