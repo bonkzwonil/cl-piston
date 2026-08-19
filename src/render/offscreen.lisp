@@ -25,6 +25,21 @@ when the shader was assembled from parts."
              type (gl:get-shader-info-log s) source))
     s))
 
+(defun link-compute-program (source)
+  "Link a compute shader on its own.  §6's solver is nothing but these:
+advection, projection and the rest are per-cell arithmetic over a grid,
+which is what a compute shader is for and what a fragment shader has to
+be tricked into pretending to be."
+  (let ((cs (compile-shader :compute-shader source))
+        (p (gl:create-program)))
+    (gl:attach-shader p cs)
+    (gl:link-program p)
+    (unless (gl:get-program p :link-status)
+      (error "Compute program failed to link:~%~a~%--- source ---~%~a"
+             (gl:get-program-info-log p) source))
+    (gl:delete-shader cs)
+    p))
+
 (defun link-program (vertex-source fragment-source)
   (let ((vs (compile-shader :vertex-shader vertex-source))
         (fs (compile-shader :fragment-shader fragment-source))

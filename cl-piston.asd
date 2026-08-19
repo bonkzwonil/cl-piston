@@ -59,6 +59,9 @@
                (:file "ao")
                (:file "scene")
                ;; The flat section on the front of the README (§5.1).
+               (:file "obstacle")
+               (:file "fluid-glsl")
+               (:file "fluid")
                (:file "charge")
                (:file "hud")
                (:file "poster"))

@@ -51,7 +51,9 @@
   ;; gallery draws at half a dozen different sizes from one scene.
   (depth-program 0 :type unsigned-byte)
   (ao-program 0 :type unsigned-byte)
-  (ao nil :type (or null ao-target)))
+  (ao nil :type (or null ao-target))
+  ;; §6.4's raymarch over the plume's density field
+  (plume-program 0 :type unsigned-byte))
 
 (defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0)
                                                  (metal 1.0) (cast 0.3))
@@ -252,6 +254,8 @@ check next rather than at the one that caused it."
             :depth-program (link-program *depth-vertex-glsl*
                                          *depth-fragment-glsl*)
             :ao-program (link-program *ao-vertex-glsl* *ao-fragment-glsl*)
+            :plume-program (link-program *plume-vertex-glsl*
+                                         *plume-fragment-glsl*)
             :empty-vao (gl:gen-vertex-array))))
     (setup-gas s (make-charge-field e))
     (setf (scene-parts s)
@@ -287,6 +291,7 @@ check next rather than at the one that caused it."
   (gl:delete-program (scene-gas-program s))
   (gl:delete-program (scene-depth-program s))
   (gl:delete-program (scene-ao-program s))
+  (gl:delete-program (scene-plume-program s))
   (when (scene-ao s)
     (destroy-ao-target (scene-ao s))
     (setf (scene-ao s) nil))
@@ -391,7 +396,86 @@ framebuffer and viewport exactly as they were.  Returns the target."
       (gl:viewport vx vy vw vh)
       a)))
 
-(defun draw-engine (s e theta camera &key section charge state
+(defparameter *plume-steps* 96
+  "Samples along a ray through the domain.  The domain is about a third of
+a metre across and the cells are a few millimetres, so this is roughly
+one sample per cell on the long diagonal — fewer and the plume bands.")
+
+(defparameter *plume-opacity* 50.0d0
+  "Extinction per unit density per metre.  The other half of
+*PLUME-SMOKE-GAIN*, and kept separate from it because one is how much
+soot the engine makes and this is how dark soot looks.
+
+At unit density two centimetres of plume comes to an optical depth of
+one.  That sounds aggressive and is not: the plume is geometrically thin
+— measured, about four centimetres through the thickest part a few stub
+lengths downstream — so a smaller number gives a column depth around 0.1,
+which is a plume that is technically present and effectively invisible.
+It was 0.106 before this was measured rather than guessed.")
+
+(defun draw-plume (s f camera &key ao)
+  "§6.4.  Raymarch the density field and blend it over the scene.
+
+Drawn last of everything, because it is the only thing in the picture
+that is in front of all of it and behind all of it at once."
+  (declare (type scene s) (type fluid f) (type camera camera))
+  (let ((prog (scene-plume-program s))
+        (viewproj (m4* (camera-projection-matrix camera)
+                       (camera-view-matrix camera)))
+        (o (fluid-origin f)))
+    (gl:use-program prog)
+    (%uniform-matrix prog "u_inv_viewproj" (m4-invert viewproj))
+    (%uniform-v3 prog "u_eye" (camera-eye camera))
+    (flet ((u1 (name v) (let ((l (gl:get-uniform-location prog name)))
+                          (when (>= l 0) (gl:uniformf l (float v 1.0f0)))))
+           (u3 (name x y z) (let ((l (gl:get-uniform-location prog name)))
+                              (when (>= l 0)
+                                (gl:uniformf l (float x 1.0f0) (float y 1.0f0)
+                                             (float z 1.0f0))))))
+      (u3 "u_lo" (v3x o) (v3y o) (v3z o))
+      (u3 "u_hi" (+ (v3x o) (* (fluid-nx f) (fluid-h f)))
+                 (+ (v3y o) (* (fluid-ny f) (fluid-h f)))
+                 (+ (v3z o) (* (fluid-nz f) (fluid-h f))))
+      (u1 "u_near" (camera-near camera))
+      (u1 "u_far" (camera-far camera))
+      (u1 "u_ambient" *fluid-ambient-temperature*)
+      (u1 "u_density" *plume-opacity*)
+      (u1 "u_has_depth" (if ao 1.0 0.0))
+      (let ((l (gl:get-uniform-location prog "u_steps")))
+        (when (>= l 0) (gl:uniformi l *plume-steps*)))
+      (when ao
+        (let ((l (gl:get-uniform-location prog "u_viewport")))
+          (when (>= l 0)
+            (gl:uniformf l (float (ao-target-width ao) 1.0f0)
+                         (float (ao-target-height ao) 1.0f0))))))
+    (gl:active-texture :texture0)
+    (gl:bind-texture :texture-3d (fluid-dens f))
+    (gl:uniformi (gl:get-uniform-location prog "u_dens") 0)
+    (gl:active-texture :texture1)
+    (gl:bind-texture :texture-3d (fluid-temp f))
+    (gl:uniformi (gl:get-uniform-location prog "u_temp") 1)
+    (when ao
+      (gl:active-texture :texture2)
+      (gl:bind-texture :texture-2d (ao-target-depth-tex ao))
+      (gl:uniformi (gl:get-uniform-location prog "u_depth") 2))
+    (gl:active-texture :texture0)
+
+    ;; Blended, and writing no depth: it is a participating medium, not a
+    ;; surface, and anything drawn after it would be wrong either way.
+    (gl:enable :blend)
+    (gl:blend-func :src-alpha :one-minus-src-alpha)
+    (gl:depth-mask nil)
+    (gl:disable :depth-test)
+    (gl:bind-vertex-array (scene-empty-vao s))
+    (gl:draw-arrays :triangles 0 3)
+    (gl:bind-vertex-array 0)
+    (gl:enable :depth-test)
+    (gl:depth-mask t)
+    (gl:disable :blend)
+    (gl:use-program 0))
+  (values))
+
+(defun draw-engine (s e theta camera &key section charge state plume
                                           (throttle 0.0d0)
                                           (ambient-occlusion *ambient-occlusion*))
   "Draw the engine at crank angle THETA.  Requires a bound framebuffer
@@ -469,7 +553,10 @@ engine.  Everything with z greater than it is discarded (§5.3)."
       ;; there is nothing to see through.
       (when (and charge state section)
         (upload-charge s charge)
-        (draw-gas s e state charge viewproj (float section 1.0d0))))
+        (draw-gas s e state charge viewproj (float section 1.0d0)))
+      ;; §6.4's plume, after everything: it is the only thing in the
+      ;; picture that is in front of the engine and behind it at once.
+      (when plume (draw-plume s plume camera :ao ao)))
     ;; The AO texture stays bound on unit 1 for the whole solid pass and
     ;; is released here; unit 0 belongs to the gas.
     (when ao
@@ -606,6 +693,42 @@ building the renderer before the thermodynamics."
         ;; window looks like without anyone taking a screenshot — which
         ;; would be the one picture in the documentation able to drift
         ;; away from the program that made it.
+        ;; §6's plume.  It needs the engine and the air run *together*
+        ;; for a while before there is anything to photograph — the
+        ;; puffs are the port opening, so a cold start has none.
+        (let ((f (make-fluid :engine engine :cells-x 96))
+              (sc (make-engine-scene engine))
+              (st (make-state :engine engine :rpm 3500)))
+          (unwind-protect
+               (let ((dt (/ 1.0d0 120)))
+                 (fluid-voxelise-engine f :engine engine)
+                 (dotimes (i 60)
+                   (run-engine! engine st (/ 1.0d0 200)
+                                :controls (list :throttle 0.55d0)))
+                 (dotimes (i 240)
+                   (run-engine! engine st dt :controls (list :throttle 0.55d0))
+                   (fluid-inject-exhaust f engine st dt :throttle 0.55d0)
+                   (fluid-step f dt))
+                 (with-offscreen (o width height)
+                   (let ((cam (frame-engine-camera engine :width width
+                                                          :height height
+                                                          :azimuth 0.75
+                                                          :elevation 0.22)))
+                     ;; back off, because the plume is most of the picture
+                     (setf (camera-distance cam) (* 2.2 (camera-distance cam)))
+                     (bind-offscreen o)
+                     (gl:clear-color 0.05 0.06 0.08 1.0)
+                     (gl:clear :color-buffer :depth-buffer)
+                     (draw-engine sc engine (engine-state-theta st) cam
+                                  :section nil :plume f)
+                     (resolve-offscreen o)
+                     (let ((path (merge-pathnames "60-plume.png" directory)))
+                       (capture-offscreen o path)
+                       (format t "~&~a  the exhaust, four seconds after ~
+                                  starting~%" (namestring path))))))
+            (destroy-fluid f)
+            (destroy-scene sc)))
+
         (let ((path (merge-pathnames "16-live.png" directory)))
           (with-offscreen (o width height)
             (let ((sc (make-engine-scene engine))

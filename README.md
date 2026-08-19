@@ -277,9 +277,44 @@ by as much as the other is farther, so the pair cancels, and only a point with
 both sides coming towards it is genuinely in a valley. One extra texture fetch
 in place of a G-buffer, and 0.1 ms per frame at 1280×800.
 
-Next: **M6**, the exhaust plume — a velocity field over the air *outside* the
-engine, so what leaves the stub rises, spreads and drifts as smoke rather than
-disappearing at the flange.
+**M6 — the plume. ✅ done.** The engine does not end at the exhaust port. What
+leaves it is hot, dirty and buoyant, and what it then does is a fluid dynamics
+problem in its own right — one that is *visible*, unlike everything inside the
+cylinder. So it is simulated rather than faked: no sprites, no particle system
+with a hand-drawn curve. Incompressible Navier–Stokes on a grid around the
+engine, as compute shaders — semi-Lagrangian advection with a MacCormack
+correction, buoyancy, vorticity confinement, and a Jacobi pressure projection,
+at 3 ms a frame.
+
+![The exhaust, four seconds after starting](docs/images/60-plume.jpg)
+
+The engine's own castings are obstacles in the grid, so the plume wraps the
+barrel and catches on the fins instead of floating through them. And the
+source is not an emitter with a timer on it — every quantity comes from the
+model on the step being drawn:
+
+| injected | comes from |
+|---|---|
+| mass flux | the exhaust port mass flow of §3.7 |
+| jet velocity | that flow through the stub bore |
+| temperature | the cylinder gas as it leaves |
+| smoke | the unburned fraction going with it, plus the oil in the fuel |
+
+Three things follow from that table without anything arranging them. Traced
+over one revolution at 4000 rpm: the port is shut through compression while
+the charge burns to 2470 K; it cracks at 95° and blows down at **227 m/s** and
+1690 K carrying almost no smoke, because what leaves first is burned products;
+then the flow falls to 30 m/s, the gas cools to 560 K, and the smoke rises
+twentyfold, because what leaves now is fresh charge that crossed the cylinder
+without being trapped. **The blue haze of a two-stroke is the short-circuit
+loss**, and here it arrives as a consequence rather than as an effect. §5.4
+shows that same charge going straight out of the port inside the cylinder;
+§6 shows where it ends up.
+
+`p` turns it off, which is the easiest way to believe it.
+
+Next: **M7**, forces and instruments — the arrows, the p–V diagram, the
+pressure and torque traces, and the port-timing wheel.
 
 ## Running it
 

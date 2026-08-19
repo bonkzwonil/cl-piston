@@ -162,6 +162,19 @@
    #:setup-gas #:upload-charge #:draw-gas
    #:render-engine-png #:*materials* #:render-gallery #:*gallery-directory* #:headless-frame
    #:draw-poster #:render-poster
+   ;; render/obstacle — §6.2, the engine as a boundary for the air
+   #:engine-solid-p #:engine-solid-fraction #:fluid-voxelise-engine
+   #:*obstacle-threshold* #:*obstacle-samples*
+   ;; render/fluid — §6's exhaust plume
+   #:fluid #:make-fluid #:destroy-fluid #:fluid-step #:fluid-project
+   #:fluid-inject #:fluid-reset #:fluid-read #:fluid-cell-index
+   #:fluid-max-divergence #:fluid-domain #:fluid-grid-for
+   #:fluid-nx #:fluid-ny #:fluid-nz #:fluid-h #:fluid-origin
+   #:draw-plume #:*plume-steps* #:*plume-opacity*
+   #:fluid-inject-exhaust #:exhaust-jet #:exhaust-mouth
+   #:*plume-oil-fraction* #:*plume-smoke-gain*
+   #:fluid-clear-solid #:*fluid-cells-x* #:*fluid-ambient-temperature*
+   #:*fluid-jacobi-iterations* #:*fluid-buoyancy* #:*fluid-confinement*
    ;; render/ao — screen-space ambient occlusion (§5.9)
    #:*ambient-occlusion* #:*ao-radius* #:ao-target #:ao-target-width
    #:ao-target-height #:make-ao-target #:destroy-ao-target #:scene-ao
@@ -178,6 +191,7 @@
    #:print-check
    ;; live/window — the interactive view (§8), system cl-piston/live
    #:run-live #:live-demo #:*live-speed* #:*live-paused* #:*live-section*
+   #:*live-plume* #:*live-fluid*
 
    ;; audio/wav — the PNG writer's twin (system cl-piston/audio)
    #:+sample-rate+ #:write-wav #:read-wav

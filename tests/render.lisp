@@ -908,3 +908,440 @@ scale for every frame after the first."
                  (is (= (pist:ao-target-width a) (car size)))
                  (is (= (pist:ao-target-height a) (cdr size))))))
         (pist:destroy-scene s)))))
+
+;;; --------------------------------------------------------------------
+;;; §6 — the exhaust plume
+;;; --------------------------------------------------------------------
+;;;
+;;; A fluid solver whose only output is a picture is a fluid solver nobody
+;;; can check, so every field here is read back and measured.  The
+;;; headline number is the divergence the projection leaves behind: an
+;;; incompressible solver that does not make its velocity field
+;;; divergence-free is not solving the equations it claims to, and the
+;;; symptom on screen is "the smoke looks a bit odd", which is not a
+;;; symptom anybody can act on.
+
+(defun %plume-mouth (e)
+  (pist:v3 (+ (* 0.92d0 (pist:engine-barrel-radius e))
+              (pist:engine-exhaust-stub-length e))
+           (pist:exhaust-stub-centre e) 0.0d0))
+
+(defun %rms (a)
+  (sqrt (/ (reduce #'+ (map 'list (lambda (x) (* x x)) a)) (length a))))
+
+(defmacro with-plume ((var &key (cells-x 24)) &body body)
+  `(let ((,var (pist:make-fluid :cells-x ,cells-x)))
+     (unwind-protect (progn ,@body)
+       (pist:destroy-fluid ,var))))
+
+(defun %inject-jet (f &key (dt (/ 1.0d0 120)) (speed 25.0d0)
+                           (temperature 900.0d0) (density-rate 40.0d0))
+  (let ((e pist:*engine*))
+    (pist:fluid-inject f dt :mouth (%plume-mouth e) :axis (pist:v3 1 0 0)
+                            :radius (* 0.5d0 (pist:engine-exhaust-stub-bore e))
+                            :speed speed :density-rate density-rate
+                            :temperature temperature)))
+
+(defun %density-centroid (f)
+  "(values x y z) in cells, weighted by smoke density, or NIL if empty."
+  (let ((d (pist:fluid-read f :density))
+        (sx 0.0d0) (sy 0.0d0) (sz 0.0d0) (sw 0.0d0))
+    (dotimes (z (pist:fluid-nz f))
+      (dotimes (y (pist:fluid-ny f))
+        (dotimes (x (pist:fluid-nx f))
+          (let ((w (aref d (pist:fluid-cell-index f x y z))))
+            (incf sx (* w x)) (incf sy (* w y)) (incf sz (* w z))
+            (incf sw w)))))
+    (when (> sw 1.0d-6)
+      (values (/ sx sw) (/ sy sw) (/ sz sw)))))
+
+(test the-plume-grid-has-cubic-cells
+  "Every gradient in every kernel divides by *one* cell size.  A grid
+whose cells are not cubes makes each of them wrong by a different factor
+per axis, and the result still looks like a plume — so the resolution is
+given on one axis only and the other two are derived."
+  (let* ((e pist:*engine*))
+    (dolist (nx '(16 24 40 72))
+      (destructuring-bind (gx gy gz) (pist:fluid-grid-for e nx)
+        (multiple-value-bind (origin size) (pist:fluid-domain e)
+          (declare (ignore origin))
+          (let ((hx (/ (pist:v3x size) gx))
+                (hy (/ (pist:v3y size) gy))
+                (hz (/ (pist:v3z size) gz)))
+            ;; The bound is not a taste in tolerances.  The cell count on
+            ;; an axis is a rounding of length/h, so it is off by at most
+            ;; half a cell, and the cell size that results is off by at
+            ;; most that half spread over the whole axis: 0.5/n relative.
+            ;; A flat percentage would pass at high resolution and fail at
+            ;; low for a grid that is as cubic as an integer count allows.
+            (is (< (abs (- hy hx)) (* (/ 0.5 gy) hx 1.05))
+                "at nx=~d the cell is ~,4f tall against ~,4f wide (n=~d)"
+                nx hy hx gy)
+            (is (< (abs (- hz hx)) (* (/ 0.5 gz) hx 1.05))
+                "at nx=~d the cell is ~,4f deep against ~,4f wide (n=~d)"
+                nx hz hx gz)))))))
+
+(test still-air-stays-still
+  "Nothing injected, so nothing may happen.  This is the test that fails
+when a field is left uninitialised — the obstacle grid was, once, and the
+symptom was random no-slip cells scattered through the domain that
+differed on every run."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f)
+      (dotimes (i 5) (pist:fluid-step f (/ 1.0d0 120)))
+      (let ((v (pist:fluid-read f :velocity))
+            (d (pist:fluid-read f :density))
+            (tt (pist:fluid-read f :temperature)))
+        (is (< (reduce #'max (map 'list #'abs v)) 1.0d-3)
+            "still air acquired a velocity of ~,4f m/s"
+            (reduce #'max (map 'list #'abs v)))
+        (is (< (reduce #'max d) 1.0d-3) "smoke appeared from nowhere")
+        (is (< (abs (- (reduce #'min tt) pist:*fluid-ambient-temperature*)) 1.0)
+            "air cooled below ambient on its own")
+        (is (< (abs (- (reduce #'max tt) pist:*fluid-ambient-temperature*)) 1.0)
+            "air warmed above ambient on its own")))))
+
+(test the-projection-removes-the-divergence
+  "§6.1's whole reason for existing.  A jet is injected, which leaves a
+field full of sources, and the projection has to take them out.
+
+Measured rather than assumed, because the failure is silent: the first
+version of this solver put all three velocity components at the cell
+centre, which makes the divergence and gradient operators inconsistent
+with the Laplacian the Jacobi sweeps solve.  It converged beautifully to
+the answer to the wrong question, and the plume still looked like a
+plume."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f)
+      (%inject-jet f)
+      (pist:fluid-max-divergence f)
+      (let ((before (%rms (pist:fluid-read f :divergence))))
+        (pist:fluid-project f (/ 1.0d0 120))
+        (pist:fluid-max-divergence f)
+        (let ((after (%rms (pist:fluid-read f :divergence))))
+          (is (> before 1.0) "the injection did not make any divergence (~,3f)" before)
+          (is (< after (/ before 50))
+              "projection only cut rms divergence from ~,3f to ~,3f — ~
+               under 50x means the operators do not agree" before after))))))
+
+(test more-sweeps-remove-more-divergence
+  "The signature that separates a converging solver from a broken one.
+With inconsistent operators the residual is the same after twenty sweeps
+and after five hundred; with consistent ones it falls."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (let (coarse fine)
+      (with-plume (f)
+        (%inject-jet f)
+        (pist:fluid-project f (/ 1.0d0 120) :iterations 10)
+        (pist:fluid-max-divergence f)
+        (setf coarse (%rms (pist:fluid-read f :divergence))))
+      (with-plume (f)
+        (%inject-jet f)
+        (pist:fluid-project f (/ 1.0d0 120) :iterations 80)
+        (pist:fluid-max-divergence f)
+        (setf fine (%rms (pist:fluid-read f :divergence))))
+      (is (< fine (* 0.5 coarse))
+          "80 sweeps (~,3f) did not beat 10 (~,3f)" fine coarse))))
+
+(test a-jet-carries-its-smoke-downstream
+  "The exhaust leaves along +x, so the smoke has to as well.  Catches a
+sign error in the advection trace, and the half-cell offset in the
+staggered sampler — both of which move the plume in a direction nobody
+asked for."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f)
+      (let ((mouth-x (/ (- (pist:v3x (%plume-mouth pist:*engine*))
+                           (pist:v3x (pist:fluid-origin f)))
+                        (pist:fluid-h f))))
+        (dotimes (i 20)
+          (%inject-jet f)
+          (pist:fluid-step f (/ 1.0d0 120)))
+        (multiple-value-bind (cx) (%density-centroid f)
+          (is-true cx "no smoke in the domain at all")
+          (when cx
+            (is (> cx (+ mouth-x 1.0))
+                "smoke centroid at x=~,1f cells is not downstream of the ~
+                 mouth at x=~,1f" cx mouth-x)))))))
+
+(test hot-gas-rises
+  "§6.3's third consequence: buoyancy reads the gas temperature, which is
+a model output.  Injected with no jet velocity at all, so the only thing
+that can move it is the temperature difference."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f)
+      (let (y-cold y-hot)
+        (dotimes (i 24)
+          (%inject-jet f :speed 0.0d0 :temperature 300.0d0)
+          (pist:fluid-step f (/ 1.0d0 60)))
+        (setf y-cold (nth-value 1 (%density-centroid f)))
+        (pist:fluid-reset f)
+        (dotimes (i 24)
+          (%inject-jet f :speed 0.0d0 :temperature 1100.0d0)
+          (pist:fluid-step f (/ 1.0d0 60)))
+        (setf y-hot (nth-value 1 (%density-centroid f)))
+        (is-true (and y-cold y-hot) "no smoke to weigh")
+        (when (and y-cold y-hot)
+          (is (> y-hot y-cold)
+              "hot gas (~,2f) did not end up above cold gas (~,2f)"
+              y-hot y-cold))))))
+
+;;; --- §6.2, the engine as a boundary ---------------------------------
+
+(test the-engine-blocks-the-air
+  "§6.2.  The plume does not float through the cylinder, and the way that
+is arranged is the castings being no-slip obstacles in the grid.  A field
+that came out empty would leave the plume sailing through the engine; one
+that came out full would make the domain a brick.  Both look like a
+solver bug and neither is."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f :cells-x 40)
+      (let* ((n (* (pist:fluid-nx f) (pist:fluid-ny f) (pist:fluid-nz f)))
+             (solid (pist:fluid-voxelise-engine f))
+             (s (pist:fluid-read f :solid))
+             (h (pist:fluid-h f))
+             (o (pist:fluid-origin f)))
+        (flet ((at (wx wy wz)
+                 (aref s (pist:fluid-cell-index
+                          f (floor (- wx (pist:v3x o)) h)
+                          (floor (- wy (pist:v3y o)) h)
+                          (floor (- wz (pist:v3z o)) h)))))
+          (is (< 0.005 (/ solid (float n)) 0.25)
+              "~,1f% of the domain came out solid" (* 100.0 (/ solid n)))
+          ;; on the barrel axis, half way up the finned section
+          (is (= 1.0 (at 0.0d0 0.08d0 0.0d0)) "the barrel is not solid")
+          (is (= 1.0 (at 0.0d0 0.0d0 0.0d0)) "the crankcase is not solid")
+          ;; well past the stub mouth, where the plume has to be able to go
+          (is (= 0.0 (at 0.20d0 0.09d0 0.0d0))
+              "the air past the exhaust mouth is blocked")
+          (is (= 0.0 (at 0.0d0 0.30d0 0.0d0))
+              "the air above the engine is blocked"))))))
+
+(test the-fins-are-in-the-grid-as-fins
+  "The acceptance criterion is that the plume wraps the cooling fins.
+That needs the fin annulus to be *neither* empty nor solid: eight fins
+2.2 mm thick at 7.9 mm pitch are 28% metal, and supersampling each cell
+turns that into alternating blocked and open bands the flow can catch
+on.  Point-sampling the centre would decide the whole stack on which
+side of a fin each centre happened to land."
+  (let* ((e pist:*engine*)
+         (h 0.0036d0)                     ; the live grid's cell
+         (r (* 0.5d0 (+ (pist:engine-barrel-radius e)
+                        (pist:engine-fin-radius e))))
+         (deck (pist:engine-deck-height e))
+         (top (pist:crown-tdc-height e))
+         (n 0) (solid 0))
+    ;; a vertical line through the middle of the fin annulus
+    (loop for y from (+ deck 0.008d0) below (- top 0.006d0) by h
+          do (incf n)
+             (when (>= (pist:engine-solid-fraction e (- r (/ h 2)) y (- (/ h 2)) h)
+                       0.5d0)
+               (incf solid)))
+    (is (> n 8) "not enough samples up the barrel (~d)" n)
+    (is (< 0.15 (/ solid (float n)) 0.85)
+        "the fin annulus came out ~,0f% solid — it has to be neither ~
+         a smooth cylinder nor open air" (* 100.0 (/ solid n)))))
+
+;;; --- §6.3, the coupling ---------------------------------------------
+
+(defun %exhaust-trace (&key (rpm 3000) (throttle 0.5d0) (samples 96)
+                            (revolutions 2))
+  "Sample the exhaust jet over whole revolutions.  Returns a list of
+(theta speed temperature smoke)."
+  (let* ((e pist:*engine*)
+         (s (pist:make-state :engine e :rpm rpm)))
+    (dotimes (i 40)
+      (pist:run-engine! e s (/ 1.0d0 200) :controls (list :throttle throttle)))
+    ;; Stepped by a fixed crank *angle*, not a fixed time.  The engine
+    ;; speeds up and slows down within the cycle — that is §3.9's whole
+    ;; point — so a fixed time step walks the samples off the angles they
+    ;; are supposed to land on, and two revolutions sampled that way do
+    ;; not line up with each other even when the engine is perfectly
+    ;; periodic.
+    (let ((dtheta (/ (* revolutions 2 pi) samples)))
+      (loop repeat samples
+            do (pist:run-engine! e s (/ dtheta (pist:engine-state-omega s))
+                                 :controls (list :throttle throttle))
+            collect (multiple-value-bind (speed tg smoke)
+                        (pist:exhaust-jet e s :throttle throttle)
+                      (list (mod (pist:engine-state-theta s) (* 2 pi))
+                            speed tg smoke))))))
+
+(test the-plume-source-pulses-once-per-revolution
+  "§6.3's first consequence, and the one nothing in the code arranges.
+The exhaust port opens once per revolution because the piston uncovers it
+once per revolution, so the source switches on and off once per
+revolution.  There is no puff generator anywhere in §6.
+
+Counting *every* interval of outflow gives more than one per turn, and
+that is not a defect: after the blowdown and the scavenge there is a
+second, much weaker flow as the rising piston pushes the last of the
+residual out before the port closes.  It is real, it is small, and it is
+not what anybody means by a puff.  So the test counts the pulses that
+would be *visible* — runs reaching a quarter of the revolution's peak —
+and separately checks the thing that makes it a pulse train at all: that
+the whole signal repeats, turn for turn."
+  (let* ((samples 96)
+         (trace (%exhaust-trace :revolutions 2 :samples samples))
+         (peak (reduce #'max (mapcar #'second trace)))
+         (threshold (* 0.25 peak))
+         (major 0) (in nil) (loud nil))
+    (is (> peak 20.0d0) "the exhaust barely opened (peak ~,1f m/s)" peak)
+    ;; walk the runs of outflow, counting the ones that get loud
+    (dolist (row trace)
+      (let ((open (> (second row) 0.5d0)))
+        (cond ((and open (not in)) (setf in t loud (> (second row) threshold)))
+              ((and open in) (when (> (second row) threshold) (setf loud t)))
+              ((and (not open) in)
+               (when loud (incf major))
+               (setf in nil loud nil)))))
+    (when (and in loud) (incf major))
+    (is (= 2 major)
+        "~d visible pulses in two revolutions (peak ~,1f m/s)" major peak)
+    ;; and the signal is periodic in one revolution
+    (let* ((half (floor samples 2))
+           (worst 0.0d0))
+      (dotimes (i half)
+        (let ((a (second (nth i trace)))
+              (b (second (nth (+ i half) trace))))
+          (setf worst (max worst (/ (abs (- a b)) (max 1.0d0 peak))))))
+      (is (< worst 0.15)
+          "the two revolutions differ by up to ~,0f% of peak — the source ~
+           is not periodic in one turn" (* 100 worst)))))
+
+(test the-blowdown-is-hot-and-clean-and-the-scavenge-is-smoky
+  "§6.3's second consequence: the blue haze of a two-stroke *is* the
+short-circuit loss, made visible outside the engine.
+
+The order within one pulse is the evidence.  What leaves first is burned
+products under pressure — fast, very hot, and barely smoky.  What leaves
+later is the fresh charge that crossed the cylinder without being
+trapped — slower, much cooler, and carrying nearly all of the smoke.
+Neither is arranged; both fall out of the cylinder's composition at the
+moment the gas goes past the port."
+  (let* ((trace (remove-if (lambda (r) (< (second r) 0.5d0))
+                           (%exhaust-trace :revolutions 1 :samples 64)))
+         (peak (first (sort (copy-list trace) #'> :key #'second))))
+    (is-true peak "the exhaust never opened")
+    (when peak
+      (let* ((hottest (first (sort (copy-list trace) #'> :key #'third)))
+             (smokiest (first (sort (copy-list trace) #'> :key #'fourth))))
+        ;; the fastest gas is among the hottest, and it is not the smokiest
+        (is (> (third peak) 1000.0d0)
+            "the blowdown pulse left at only ~,0f K" (third peak))
+        (is (< (fourth peak) (* 0.5 (fourth smokiest)))
+            "the fastest gas (smoke ~,2f) was as smoky as the smokiest ~
+             (~,2f) — blowdown should be burned products"
+            (fourth peak) (fourth smokiest))
+        (is (< (third smokiest) (third hottest))
+            "the smokiest gas (~,0f K) was not cooler than the hottest ~
+             (~,0f K)" (third smokiest) (third hottest))))))
+
+(test smoke-is-the-unburned-fraction-plus-the-oil
+  "The one place a number in §6 is a *look* rather than a measurement is
+the gain, and it is isolated so that the shape around it can be checked.
+With nothing unburned leaving, the smoke is the oil in the fuel and
+nothing else — which is why a perfectly scavenged two-stroke still
+hazes."
+  (let* ((e pist:*engine*)
+         (s (pist:make-state :engine e :rpm 3000)))
+    (dotimes (i 60) (pist:run-engine! e s (/ 1.0d0 200)
+                                      :controls (list :throttle 0.5d0)))
+    ;; Step until the port is actually flowing.  Sampling at whatever
+    ;; instant the settling loop happened to stop leaves the exhaust shut
+    ;; about two thirds of the time, and a test that asserts nothing
+    ;; passes just as green as one that does.
+    (let ((found nil))
+      (dotimes (i 400)
+        (pist:run-engine! e s (/ 1.0d0 4000) :controls (list :throttle 0.5d0))
+        (when (plusp (nth-value 3 (pist:exhaust-jet e s :throttle 0.5d0)))
+          (setf found t)
+          (return)))
+      (is-true found "the exhaust never opened in a whole cycle")
+      (when found
+        ;; drive the cylinder composition to fully burned: nothing
+        ;; unburned is leaving, so all that is left is the oil
+        (setf (pist:state-cyl-fresh s) 0.0d0)
+        (multiple-value-bind (speed tg smoke mdot)
+            (pist:exhaust-jet e s :throttle 0.5d0)
+          (declare (ignore speed tg))
+          (is (plusp mdot) "no flow to measure")
+          (let ((expected (* pist:*plume-smoke-gain* mdot
+                             pist:*plume-oil-fraction*)))
+            (is (< (abs (- smoke expected)) (* 1.0d-9 (max 1.0d0 expected)))
+                "fully burned exhaust smoked ~,6f, the oil floor is ~,6f"
+                smoke expected)
+            ;; and with fresh charge going out it must be strictly smokier
+            (setf (pist:state-cyl-fresh s) (* 2.0d0 (pist:state-cyl-burned s)))
+            (is (> (nth-value 2 (pist:exhaust-jet e s :throttle 0.5d0))
+                   (* 5.0d0 expected))
+                "short-circuited fresh charge did not raise the smoke")))))))
+
+;;; --- §6.4, drawing it -----------------------------------------------
+
+(defun %run-plume (f &key (steps 60) (throttle 0.55d0) (rpm 3500))
+  "Run the engine and the air together, and give back the state."
+  (let ((e pist:*engine*)
+        (s (pist:make-state :engine pist:*engine* :rpm rpm))
+        (dt (/ 1.0d0 120)))
+    (dotimes (i 40) (pist:run-engine! e s (/ 1.0d0 200)
+                                      :controls (list :throttle throttle)))
+    (dotimes (i steps)
+      (pist:run-engine! e s dt :controls (list :throttle throttle))
+      (pist:fluid-inject-exhaust f e s dt :throttle throttle)
+      (pist:fluid-step f dt))
+    s))
+
+(test smoke-does-not-collect-inside-the-castings
+  "§6.2's obstacles are only doing their job if nothing ends up inside
+them.  A no-slip cell that still accumulates density is a leak, and on
+screen it is a barrel that glows faintly from within."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f :cells-x 40)
+      (pist:fluid-voxelise-engine f)
+      (%run-plume f :steps 40)
+      (let ((d (pist:fluid-read f :density))
+            (s (pist:fluid-read f :solid))
+            (worst 0.0) (outside 0.0))
+        (dotimes (i (length d))
+          (if (> (aref s i) 0.5)
+              (setf worst (max worst (aref d i)))
+              (setf outside (max outside (aref d i)))))
+        (is (> outside 0.01) "no smoke anywhere — nothing was tested")
+        (is (< worst (* 0.02 outside))
+            "a solid cell holds ~,4f of smoke against ~,4f outside"
+            worst outside)))))
+
+(test the-plume-is-drawn
+  "The raymarch reaches the frame.  Checked by drawing the same scene
+twice and requiring the plume to have changed it — a volumetric pass that
+silently draws nothing looks exactly like a volumetric pass that is
+working on an empty field."
+  (with-gl-or-skip (c :width 200 :height 160)
+    (pist:with-offscreen (o 200 160)
+      (let ((sc (pist:make-engine-scene))
+            (f (pist:make-fluid :cells-x 40)))
+        (unwind-protect
+             (let (without with)
+               (pist:fluid-voxelise-engine f)
+               (let* ((st (%run-plume f :steps 60))
+                      (cam (pist:frame-engine-camera pist:*engine*
+                                                     :width 200 :height 160)))
+                 (setf (pist:camera-distance cam) (* 2.2 (pist:camera-distance cam)))
+                 (flet ((shot (plume)
+                          (pist:bind-offscreen o)
+                          (gl:clear-color 0.05 0.06 0.08 1.0)
+                          (gl:clear :color-buffer-bit :depth-buffer-bit)
+                          (pist:draw-engine sc pist:*engine*
+                                            (pist:engine-state-theta st) cam
+                                            :section nil :plume plume)
+                          (gl:finish)
+                          (copy-seq (pist:read-offscreen o))))
+                   (setf without (shot nil)
+                         with (shot f))))
+               (let ((changed (loop for i below (length with)
+                                    count (/= (aref with i) (aref without i)))))
+                 (is (> changed (* 0.01 (length with)))
+                     "the plume changed only ~d of ~d subpixels"
+                     changed (length with))))
+          (pist:destroy-fluid f)
+          (pist:destroy-scene sc))))))
