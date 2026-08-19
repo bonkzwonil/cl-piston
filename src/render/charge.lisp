@@ -93,11 +93,10 @@ across the bore is enough to see a loop and not enough to pretend."
      :nx nx :ny ny
      :x0 (- hx) :x1 hx
      :y0 (- (+ (engine-web-radius e) 0.014d0))
-     ;; Up to the *head*, not to the crown's TDC height.  The first
-     ;; version stopped at the crown and so left the clearance volume
-     ;; outside the field entirely — which is to say, it had nowhere to
-     ;; put the gas at exactly the moment the gas matters most.
-     :y1 (engine-head-height e)
+     ;; Up to the chamber roof.  Not the crown's TDC height, which left
+     ;; the clearance volume outside the field entirely; and not the top
+     ;; of the head casting either, which would fill a plug boss with gas.
+     :y1 (+ (chamber-height e) 0.002d0)
      :fresh (mkf64 n) :burned (mkf64 n) :temp (mkf64 n 293.0d0)
      :fresh2 (mkf64 n) :burned2 (mkf64 n) :temp2 (mkf64 n 293.0d0)
      :region (mku8 n)
@@ -191,7 +190,7 @@ a revolution."
          (case-y0 (- case-hx)))
     (cond
       ;; above the crown and inside the bore: the cylinder, up to the head
-      ((and (<= (abs x) bore-r) (>= y crown) (<= y (engine-head-height e)))
+      ((and (<= (abs x) bore-r) (>= y crown) (<= y (chamber-height e)))
        :cylinder)
       ;; inside the piston
       ((and (<= (abs x) bore-r) (< y crown) (>= y skirt)) :solid)
@@ -234,7 +233,7 @@ exhaust, across under the head, down the exhaust side.  Its strength is
 the actual transfer mass flow, so it exists only while the transfers are
 passing charge and dies away with them."
   (declare (type engine e) (type f64 theta omega transfer-flow x y crown))
-  (let* ((top (engine-head-height e))
+  (let* ((top (chamber-height e))
          (h (max 1.0d-4 (- top crown)))
          (r (* 0.5d0 (engine-bore e)))
          ;; The crown descends at ω·ds/dθ; +y is up, so the gas above it is
@@ -510,11 +509,15 @@ the flame starts earlier *because the combustion started earlier*."
              (expt (/ (* 3.0d0 v) (* 4.0d0 pi)) (/ 1.0d0 3.0d0))))))
 
 (defun plug-position (e)
-  "Where the electrode is, in the section plane.  §5.9's spark plug is not
-modelled as a part yet; its *position* is, because that is what the flame
-needs and what M5.1's model will have to agree with."
+  "Where the electrode is, in the section plane.
+
+Now a thin wrapper on ELECTRODE-POSITION in the parameter block, which is
+where it belongs: at M4 the plug's *position* existed and its model did
+not, and the two had to be made to agree the moment the model arrived.
+The flame grows from the same point the electrode is drawn at because both
+read one number."
   (declare (type engine e))
-  (values 0.0d0 (- (crown-tdc-height e) (* 0.004d0))))
+  (electrode-position e))
 
 (defun charge-burn (f e s)
   "Convert fresh to burned inside the flame kernel."

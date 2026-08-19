@@ -84,7 +84,15 @@
     (:piston     0.74 0.75 0.78      0.72)
     (:rod        0.62 0.64 0.68      0.65)
     (:crank      0.50 0.52 0.56      0.55)
-    (:flywheel   0.33 0.34 0.38      0.40))
+    (:flywheel   0.33 0.34 0.38      0.40)
+    ;; §5.9's ancillaries.  Still one albedo each — per-part roughness is
+    ;; the second half of M4.1 — but a ceramic insulator and a steel hex
+    ;; are already asking for different numbers, which is the argument.
+    (:plug       0.62 0.63 0.66      0.55)
+    (:exhaust-stub 0.44 0.44 0.46    0.35)
+    (:carburettor  0.50 0.49 0.46    0.30)
+    (:throttle-slide 0.68 0.69 0.72  0.70)
+    (:magneto      0.30 0.30 0.33    0.25))
   "One entry per part.  Deliberately all grey: the engine is aluminium and
 steel and pretending otherwise would be the first lie the picture told.
 Legibility comes from the rim light in the fragment shader and from the
@@ -228,7 +236,14 @@ check next rather than at the one that caused it."
                            (list (make-flywheel-mesh e) #'crank-matrix
                                  (engine-flywheel-radius e))
                            (list (make-rod-mesh e) #'rod-matrix 0.0)
-                           (list (make-piston-mesh e) #'piston-matrix 0.0))
+                           (list (make-piston-mesh e) #'piston-matrix 0.0)
+                           ;; §5.9's ancillaries
+                           (list (make-plug-mesh e) #'static-matrix 0.0)
+                           (list (make-exhaust-stub-mesh e) #'static-matrix 0.0)
+                           (list (make-carburettor-mesh e) #'static-matrix 0.0)
+                           (list (make-throttle-slide-mesh e)
+                                 #'throttle-slide-matrix 0.0)
+                           (list (make-magneto-mesh e) #'static-matrix 0.0))
                 collect (multiple-value-bind (albedo gloss)
                             (%material (mesh-name mesh))
                           (upload-mesh mesh albedo gloss fn mark))))
@@ -265,7 +280,8 @@ check next rather than at the one that caused it."
     (when (>= loc 0)
       (gl:uniformf loc (v3x v) (v3y v) (v3z v)))))
 
-(defun draw-engine (s e theta camera &key section charge state)
+(defun draw-engine (s e theta camera &key section charge state
+                                          (throttle 0.0d0))
   "Draw the engine at crank angle THETA.  Requires a bound framebuffer
 and a viewport; the caller owns those, because the caller knows whether
 it is a window or an offscreen target.
@@ -301,7 +317,7 @@ engine.  Everything with z greater than it is discarded (§5.3)."
           (gl:uniformf loc 0.0 0.0 1.0 (float (or section 1.0d3) 1.0f0))))
       (dolist (p (scene-parts s))
         (%uniform-matrix prog "u_model"
-                         (funcall (scene-part-matrix-fn p) e theta))
+                         (funcall (scene-part-matrix-fn p) e theta throttle))
         (%uniform-v3 prog "u_albedo" (scene-part-albedo p))
         (let ((loc (gl:get-uniform-location prog "u_gloss")))
           (when (>= loc 0) (gl:uniformf loc (scene-part-gloss p))))
@@ -422,7 +438,8 @@ building the renderer before the thermodynamics."
                          (gl:clear-color 0.03 0.033 0.04 1.0)
                          (gl:clear :color-buffer-bit :depth-buffer-bit)
                          (draw-engine sc engine (engine-state-theta st) cam
-                                      :section 0.0d0 :charge fld :state st)
+                                      :section 0.0d0 :charge fld :state st
+                                      :throttle 0.9d0)
                          (gl:finish)
                          (capture-offscreen o path)
                          (format t "~&~a  ~a~%" (namestring path) caption)))))

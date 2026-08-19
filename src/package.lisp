@@ -46,6 +46,11 @@
    #:engine-flywheel-radius #:engine-flywheel-width
    #:engine-web-radius #:engine-web-width
    #:engine-crankpin-radius #:engine-journal-radius
+   #:engine-plug-thread #:engine-plug-reach #:engine-plug-hex
+   #:engine-plug-body #:engine-plug-insulator #:engine-plug-gap
+   #:engine-exhaust-stub-length #:engine-exhaust-stub-bore
+   #:engine-carburettor-length #:engine-magneto-radius #:electrode-position
+   #:chamber-height #:electrode-clears-the-piston-p
    #:crown-tdc-height #:port-window-top #:skirt-bottom-height
    #:engine-carburettor-bore #:engine-afr #:engine-fuel-lhv #:engine-ambient-pressure
    #:engine-ambient-temperature #:engine-exhaust-pressure
@@ -129,6 +134,10 @@
    #:mb-lathe #:mb-box #:mb-cylinder-z #:mb-ported-tube
    #:make-barrel-mesh #:make-head-mesh #:make-piston-mesh #:make-rod-mesh
    #:make-crank-mesh #:make-flywheel-mesh #:make-crankcase-mesh
+   #:make-plug-mesh #:make-exhaust-stub-mesh #:make-carburettor-mesh
+   #:make-throttle-slide-mesh #:make-magneto-mesh
+   #:exhaust-stub-centre #:carburettor-centre #:throttle-slide-matrix
+   #:mb-cylinder-x
    #:rod-web-gap
    #:piston-matrix #:crank-matrix #:rod-matrix #:static-matrix
    ;; render/charge — §5.4, where the gas is

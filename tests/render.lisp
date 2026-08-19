@@ -192,7 +192,9 @@ when a context is bad: clear to a known colour, read it back."
 ;;; where most of the mistakes a generated mesh makes are catchable.
 
 (defparameter *parts*
-  '(:crankcase :barrel :head :crank :flywheel :rod :piston))
+  '(:crankcase :barrel :head :crank :flywheel :rod :piston
+    ;; §5.9's ancillaries, added at M4.1
+    :plug :exhaust-stub :carburettor :throttle-slide :magneto))
 
 (defun build-part (e name)
   (ecase name
@@ -202,7 +204,12 @@ when a context is bad: clear to a known colour, read it back."
     (:crank (pist:make-crank-mesh e))
     (:flywheel (pist:make-flywheel-mesh e))
     (:rod (pist:make-rod-mesh e))
-    (:piston (pist:make-piston-mesh e))))
+    (:piston (pist:make-piston-mesh e))
+    (:plug (pist:make-plug-mesh e))
+    (:exhaust-stub (pist:make-exhaust-stub-mesh e))
+    (:carburettor (pist:make-carburettor-mesh e))
+    (:throttle-slide (pist:make-throttle-slide-mesh e))
+    (:magneto (pist:make-magneto-mesh e))))
 
 (test every-part-is-a-closed-solid
   "**The test the mesh builder exists to pass.**  Enclosed volume by the
@@ -756,3 +763,66 @@ same neighbourhood as the cylinder's own."
           (is-true (< (abs (- share cyl)) 0.45d0)
                    "port ~,3f against cylinder ~,3f — the picture and the ~
                     model have parted company" share cyl))))))
+
+;;; ------------------------------------------------ §5.9 the ancillaries
+
+(test the-plug-and-the-flame-share-one-electrode
+  "**Why the plug is physics rather than decoration.**  §3.5 fires a spark
+and §5.5's kernel grows from the electrode rather than from the middle of
+the chamber.  At M4 the position existed and the model did not; the moment
+the model arrived the two had to be made to agree, and they agree by
+reading one number rather than by being kept in step."
+  (let ((e (pist:make-engine)))
+    (multiple-value-bind (px py) (pist:electrode-position e)
+      (multiple-value-bind (fx fy) (pist:plug-position e)
+        (is-about px fx 1d-12)
+        (is-about py fy 1d-12))
+      ;; and it is inside the chamber, not in the head casting or the bore
+      (is-about 0d0 px 1d-12)
+      ;; Inside the *chamber*, which is not the same as inside the head.
+      ;; The head was eight millimetres thick — about the chamber's own
+      ;; depth — and threading a real half-inch-reach plug through it put
+      ;; the electrode four millimetres below the crown at top dead
+      ;; centre, where the piston would have hit it.
+      (is-true (> py (pist:crown-tdc-height e))
+               "the electrode is below the crown at TDC — the piston would ~
+                hit it on the first revolution")
+      (is-true (< py (pist:chamber-height e))
+               "the electrode is buried in the head casting, not in the gas")
+      (is-true (pist:electrode-clears-the-piston-p e)))))
+
+(test the-ancillaries-are-where-their-ports-are
+  "Each bolts to the port it serves, at the height that port actually sits
+at — so moving a port in §3.1 moves the part with it."
+  (let* ((e (pist:make-engine))
+         (ex (pist:port-of e :exhaust))
+         (in (pist:port-of e :inlet)))
+    (is-about (- (pist:port-window-top e ex) (* 0.5d0 (pist:port-height ex)))
+              (pist:exhaust-stub-centre e) 1d-12)
+    (is-about (- (pist:port-window-top e in) (* 0.5d0 (pist:port-height in)))
+              (pist:carburettor-centre e) 1d-12)
+    ;; and they leave the engine on opposite sides
+    (multiple-value-bind (x0 y0 z0 x1 y1 z1)
+        (pist:mesh-bounds (pist:make-exhaust-stub-mesh e))
+      (declare (ignore y0 z0 y1 z1))
+      (is-true (> x1 (pist:engine-barrel-radius e)) "the stub does not stick out")
+      (is-true (> x0 0d0) "the stub is on the wrong side"))
+    (multiple-value-bind (x0 y0 z0 x1 y1 z1)
+        (pist:mesh-bounds (pist:make-carburettor-mesh e))
+      (declare (ignore y0 z0 y1 z1))
+      (is-true (< x0 (- (pist:engine-barrel-radius e))))
+      (is-true (< x1 0d0) "the carburettor is on the wrong side"))))
+
+(test the-throttle-slide-is-the-one-part-a-control-moves
+  "§5.9's reason for modelling the carburettor at all: §8.2's throttle
+should be seen to move something.  Everything else in the engine is
+positioned by the crank."
+  (let* ((e (pist:make-engine))
+         (shut (pist:throttle-slide-matrix e 0d0 0d0))
+         (open (pist:throttle-slide-matrix e 0d0 1d0)))
+    ;; the slide rises as the throttle opens, and by about a bore
+    (is-about 0d0 (aref shut 13) 1d-9)
+    (is-about (pist:engine-carburettor-bore e) (aref open 13) 1d-6)
+    ;; and the crank angle does not move it
+    (is-about (aref open 13) (aref (pist:throttle-slide-matrix e pi 1d0) 13)
+              1d-9)))

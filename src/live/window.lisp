@@ -316,7 +316,8 @@ Returns the engine state, so a session can keep poking at it afterwards."
                                    *live-camera*
                                    :section (when *live-section* *live-section-z*)
                                    :charge (when *live-gas* *live-charge*)
-                                   :state *live-state*)
+                                   :state *live-state*
+                                   :throttle *live-throttle*)
                       (draw-engine-hud *live-hud* engine *live-state*
                                        (camera-width *live-camera*)
                                        (camera-height *live-camera*)

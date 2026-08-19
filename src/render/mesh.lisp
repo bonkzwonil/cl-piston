@@ -387,15 +387,19 @@ holes in it — the plug boss is a separate stub on the same mesh."
          (ro (+ (engine-barrel-radius e) 0.004d0)))
     ;; a squat cylinder with a shallow dome underneath it, which is where
     ;; the clearance volume of §3.1 physically lives
+    ;; The chamber first, at bore radius, then the casting out to the
+    ;; barrel's diameter.  The chamber's depth is §3.1's clearance volume
+    ;; over the bore area — which is where that number physically goes.
     (mb-lathe mb (list (cons 0.0d0 y0)
                        (cons (* 0.5d0 (engine-bore e)) y0)
-                       (cons (* 0.5d0 (engine-bore e)) (+ y0 0.004d0))
-                       (cons ro (+ y0 0.004d0))
+                       (cons (* 0.5d0 (engine-bore e)) (chamber-height e))
+                       (cons ro (chamber-height e))
                        (cons ro y1)
                        (cons 0.0d0 y1))
               :segments segments)
-    (mb-cylinder-z mb 0.0d0 (+ y1 0.010d0) -0.006d0 0.006d0 0.006d0
-                   :segments 24)
+    ;; No plug boss here any more: M4.1 bolts a real plug in, and two
+    ;; representations of the same fitting is one more than the project
+    ;; allows itself.
     (mb-finish mb :head)))
 
 (defun make-piston-mesh (e &key (segments 64))
@@ -512,26 +516,224 @@ which at M2 is the only thing there is to look at."
 ;;; whole of §2.1 in four functions: the renderer never computes a
 ;;; position, it only asks where one is.
 
-(defun piston-matrix (e theta)
-  (declare (type engine e) (type f64 theta))
+(defun piston-matrix (e theta &optional throttle)
+  (declare (type engine e) (type f64 theta) (ignore throttle))
   (m4-translation 0.0 (- (crown-tdc-height e) (piston-descent e theta)) 0.0))
 
-(defun crank-matrix (e theta)
-  (declare (type engine e) (type f64 theta) (ignore e))
+(defun crank-matrix (e theta &optional throttle)
+  (declare (type engine e) (type f64 theta) (ignore e throttle))
   (m4-rotation (v3 0 0 1) (- theta)))
 
-(defun rod-matrix (e theta)
+(defun rod-matrix (e theta &optional throttle)
   "Big end at the crankpin, leaning by the rod obliquity of §3.2.
 
 A rotation of φ about z takes the rod's local +y to (−sin φ, cos φ, 0),
 and sin φ = λ·sin θ is exactly the lean the crank-slider requires — so
 the drawn rod reaches the piston pin without anyone arranging that it
 should."
-  (declare (type engine e) (type f64 theta))
+  (declare (type engine e) (type f64 theta) (ignore throttle))
   (let ((r (engine-crank-radius e)))
     (m4* (m4-translation (* r (sin theta)) (* r (cos theta)) 0.0)
          (m4-rotation (v3 0 0 1) (rod-angle e theta)))))
 
-(defun static-matrix (e theta)
-  (declare (ignore e theta))
+(defun static-matrix (e theta &optional throttle)
+  (declare (ignore e theta throttle))
   (m4-identity))
+
+(defun throttle-slide-matrix (e theta &optional (throttle 0.0d0))
+  "The slide rises as the throttle opens.
+
+The only part in the engine whose position comes from a *control* rather
+than from the crank, which is exactly why §5.9 said it earns its place:
+without it §8.2's throttle moves a number and nothing else."
+  (declare (type engine e) (ignore theta))
+  (m4-translation 0.0 (* (float (or throttle 0.0d0) 1.0f0)
+                         (float (engine-carburettor-bore e) 1.0f0))
+                  0.0))
+
+;;; --------------------------------------------------------------------
+;;; A cylinder about x, for the things that stick out sideways
+;;; --------------------------------------------------------------------
+
+(defun mb-cylinder-x (mb cy cz x0 x1 r &key (segments 32) (cap t))
+  "A cylinder about the x axis, centred at (CY, CZ) in the other two.
+
+The stub and the carburettor both leave the engine sideways, and building
+them along y and rotating would mean either a transform stack the builder
+does not have or a second copy of the lathe.  One more primitive is
+cheaper than either."
+  (let ((dtheta (/ (* 2.0d0 pi) segments)))
+    (dotimes (k segments)
+      (let* ((a0 (* k dtheta)) (a1 (* (1+ k) dtheta))
+             (c0 (cos a0)) (s0 (sin a0)) (c1 (cos a1)) (s1 (sin a1))
+             (y0 (+ cy (* r c0))) (z0 (+ cz (* r s0)))
+             (y1 (+ cy (* r c1))) (z1 (+ cz (* r s1))))
+        (mb-quad mb
+                 (mb-vertex mb x0 y0 z0 0 c0 s0)
+                 (mb-vertex mb x0 y1 z1 0 c1 s1)
+                 (mb-vertex mb x1 y1 z1 0 c1 s1)
+                 (mb-vertex mb x1 y0 z0 0 c0 s0))
+        (when cap
+          (mb-tri mb (mb-vertex mb x1 cy cz 1 0 0)
+                  (mb-vertex mb x1 y0 z0 1 0 0)
+                  (mb-vertex mb x1 y1 z1 1 0 0))
+          (mb-tri mb (mb-vertex mb x0 cy cz -1 0 0)
+                  (mb-vertex mb x0 y1 z1 -1 0 0)
+                  (mb-vertex mb x0 y0 z0 -1 0 0)))))))
+
+;;; --------------------------------------------------------------------
+;;; The ancillaries (§5.9)
+;;; --------------------------------------------------------------------
+
+(defun make-plug-mesh (e &key (segments 32))
+  "The spark plug, threaded into the head on the cylinder axis.
+
+Its electrode is at ELECTRODE-POSITION, which is the same point §5.5's
+flame kernel grows from — the plug's model and the flame's origin read one
+number, so they cannot drift apart."
+  (let* ((mb (make-mesh-builder))
+         (top (engine-head-height e))
+         (thr (* 0.5d0 (engine-plug-thread e)))
+         (hex (* 0.577d0 (engine-plug-hex e)))   ; flats to circumradius
+         (reach (engine-plug-reach e))
+         (body (engine-plug-body e))
+         (ins (engine-plug-insulator e))
+         (y0 (- top reach)))
+    ;; thread, hex, insulator shoulder and terminal, as one solid of
+    ;; revolution.  Up the outside, in across the top, down the axis.
+    (mb-lathe mb (list (cons 0.0d0 y0)
+                       (cons thr y0)
+                       (cons thr top)
+                       (cons hex top)
+                       (cons hex (+ top body))
+                       (cons (* 0.72d0 hex) (+ top body))
+                       (cons (* 0.72d0 hex) (+ top body (* 0.18d0 ins)))
+                       (cons (* 0.50d0 hex) (+ top body (* 0.30d0 ins)))
+                       (cons (* 0.42d0 hex) (+ top body (* 0.86d0 ins)))
+                       (cons (* 0.26d0 hex) (+ top body ins))
+                       (cons 0.0d0 (+ top body ins)))
+              :segments segments)
+    ;; the centre electrode, down the bore of the thread, and the earth
+    ;; strap bent across it with the gap between them
+    (let ((gap (engine-plug-gap e)))
+      (mb-lathe mb (list (cons 0.0d0 (- y0 (* 4.0d0 gap)))
+                         (cons (* 0.13d0 thr) (- y0 (* 4.0d0 gap)))
+                         (cons (* 0.13d0 thr) (+ y0 (* 0.3d0 reach)))
+                         (cons 0.0d0 (+ y0 (* 0.3d0 reach))))
+                :segments 12)
+      (mb-box mb (* -0.55d0 thr) (- y0 (* 9.0d0 gap)) (* -0.16d0 thr)
+              (* 0.55d0 thr) (- y0 (* 6.0d0 gap)) (* 0.16d0 thr))
+      (mb-box mb (* -0.55d0 thr) (- y0 (* 9.0d0 gap)) (* -0.16d0 thr)
+              (* -0.34d0 thr) y0 (* 0.16d0 thr)))
+    (mb-finish mb :plug)))
+
+(defun exhaust-stub-centre (e)
+  "Height of the exhaust stub's axis above the crank axis, metres."
+  (let ((p (port-of e :exhaust)))
+    (- (port-window-top e p) (* 0.5d0 (port-height p)))))
+
+(defun make-exhaust-stub-mesh (e &key (segments 32))
+  "The stub the exhaust port breathes through, and what M9's expansion
+chamber bolts to.
+
+Its length is not decoration: at M9 the pipe is a tuned system and the
+stub is the first section of it."
+  (let* ((mb (make-mesh-builder))
+         (y (exhaust-stub-centre e))
+         (ri (* 0.5d0 (engine-exhaust-stub-bore e)))
+         (ro (+ ri 0.0025d0))
+         (x0 (* 0.92d0 (engine-barrel-radius e)))
+         (x1 (+ x0 (engine-exhaust-stub-length e))))
+    ;; outer wall and bore, as a tube: two cylinders and two annuli
+    (mb-cylinder-x mb y 0.0d0 x0 x1 ro :segments segments :cap nil)
+    (mb-cylinder-x mb y 0.0d0 x1 x0 ri :segments segments :cap nil)
+    (flet ((annulus (x nx)
+             (let ((dt (/ (* 2.0d0 pi) segments)))
+               (dotimes (k segments)
+                 (let* ((a0 (* k dt)) (a1 (* (1+ k) dt)))
+                   (mb-quad mb
+                            (mb-vertex mb x (+ y (* ri (cos a0))) (* ri (sin a0)) nx 0 0)
+                            (mb-vertex mb x (+ y (* ro (cos a0))) (* ro (sin a0)) nx 0 0)
+                            (mb-vertex mb x (+ y (* ro (cos a1))) (* ro (sin a1)) nx 0 0)
+                            (mb-vertex mb x (+ y (* ri (cos a1))) (* ri (sin a1)) nx 0 0)))))))
+      (annulus x1 1.0d0)
+      (annulus x0 -1.0d0))
+    ;; the flange M9 bolts to
+    (mb-cylinder-x mb y 0.0d0 (+ x1 -0.006d0) x1 (+ ro 0.008d0)
+                   :segments segments)
+    (mb-finish mb :exhaust-stub)))
+
+(defun carburettor-centre (e)
+  "Height of the carburettor's axis above the crank axis, metres."
+  (let ((p (port-of e :inlet)))
+    (- (port-window-top e p) (* 0.5d0 (port-height p)))))
+
+(defun make-carburettor-mesh (e &key (segments 32))
+  "The carburettor body, on the inlet side.
+
+§5.9 defers the carburettor as a *model* — no metering, no atomisation, no
+float bowl — and its **bore is already in the physics** (§3.7), where it is
+what gives the throttle its authority.  So this is the one ancillary that
+is mostly scenery, and the scenery has a job: §8.2's throttle should be
+seen to move something."
+  (let* ((mb (make-mesh-builder))
+         (y (carburettor-centre e))
+         (ri (* 0.5d0 (engine-carburettor-bore e)))
+         (ro (+ ri 0.006d0))
+         (x1 (* -0.92d0 (engine-barrel-radius e)))
+         (x0 (- x1 (engine-carburettor-length e))))
+    (mb-cylinder-x mb y 0.0d0 x0 x1 ro :segments segments :cap nil)
+    (mb-cylinder-x mb y 0.0d0 x1 x0 ri :segments segments :cap nil)
+    (flet ((annulus (x nx)
+             (let ((dt (/ (* 2.0d0 pi) segments)))
+               (dotimes (k segments)
+                 (let* ((a0 (* k dt)) (a1 (* (1+ k) dt)))
+                   (mb-quad mb
+                            (mb-vertex mb x (+ y (* ri (cos a0))) (* ri (sin a0)) nx 0 0)
+                            (mb-vertex mb x (+ y (* ro (cos a0))) (* ro (sin a0)) nx 0 0)
+                            (mb-vertex mb x (+ y (* ro (cos a1))) (* ro (sin a1)) nx 0 0)
+                            (mb-vertex mb x (+ y (* ri (cos a1))) (* ri (sin a1)) nx 0 0)))))))
+      (annulus x0 -1.0d0)
+      (annulus x1 1.0d0))
+    ;; the slide tower, which the slide rides up and down inside
+    (mb-box mb (- (* 0.5d0 (+ x0 x1)) ro) (+ y ro) (- ro)
+            (+ (* 0.5d0 (+ x0 x1)) ro) (+ y ro 0.030d0) ro)
+    ;; and a float bowl hung underneath, so it reads as a carburettor
+    (mb-cylinder-z mb (* 0.5d0 (+ x0 x1)) (- y ro 0.011d0) -0.011d0 0.011d0
+                   0.013d0 :segments segments)
+    (mb-finish mb :carburettor)))
+
+(defun make-throttle-slide-mesh (e)
+  "The slide itself — the one part in the engine that moves with a control
+rather than with the crank.  §8.2's throttle is what raises it."
+  (let* ((mb (make-mesh-builder))
+         (y (carburettor-centre e))
+         (ri (* 0.5d0 (engine-carburettor-bore e)))
+         (x (* 0.5d0 (+ (- (* -0.92d0 (engine-barrel-radius e))
+                           (engine-carburettor-length e))
+                        (* -0.92d0 (engine-barrel-radius e))))))
+    ;; a flat slide across the throat, tall enough to shut it completely
+    (mb-box mb (- x (* 0.55d0 ri)) (- y ri) (- (* 0.92d0 ri))
+            (+ x (* 0.55d0 ri)) (+ y ri 0.026d0) (* 0.92d0 ri))
+    (mb-finish mb :throttle-slide)))
+
+(defun make-magneto-mesh (e &key (segments 24))
+  "The ignition coil, beside the flywheel.
+
+Cosmetic — but the *term* it stands for is not: §3.5's spark energy scales
+with crank speed because magnets in that flywheel are passing this coil,
+and below a threshold there is no spark at all.  It is worth being able to
+point at the thing that is the reason a gentle kick fails."
+  (let* ((mb (make-mesh-builder))
+         (r (engine-flywheel-radius e))
+         (z0 (+ (* 0.5d0 (rod-web-gap e)) (engine-web-width e) 0.020d0))
+         (z1 (+ z0 (engine-flywheel-width e)))
+         (mr (engine-magneto-radius e)))
+    ;; a laminated core just clear of the rim, at the top
+    (mb-box mb (* -0.7d0 mr) (+ r 0.002d0) (+ z0 0.003d0)
+            (* 0.7d0 mr) (+ r 0.002d0 mr) (- z1 0.003d0))
+    ;; and the coil wound round it
+    (mb-cylinder-z mb 0.0d0 (+ r 0.002d0 (* 0.5d0 mr))
+                   (+ z0 0.006d0) (- z1 0.006d0) (* 0.62d0 mr)
+                   :segments segments)
+    (mb-finish mb :magneto)))
