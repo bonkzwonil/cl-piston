@@ -53,14 +53,34 @@ jobs:
           path: ~/quicklisp
           key: quicklisp-linux-v1
 
+      # Unconditional, and deliberately not skipped on a cache hit.
+      #
+      # `ql:add-to-init-file` writes ~/.sbclrc, and ~/.sbclrc is not under
+      # the cached path.  So a cache *miss* installs Quicklisp and wires it
+      # up, while a cache *hit* restores ~/quicklisp and leaves SBCL with
+      # no idea it is there — and every later step dies with "Package QL
+      # does not exist".  That failure cannot happen on the first run of a
+      # new cache key and is certain on the second, which is the worst
+      # shape a CI bug can have.
+      #
+      # Making the step idempotent rather than conditional demotes the
+      # cache to what it should always have been: an optimisation for the
+      # download, never a thing correctness depends on.
       - name: Install Quicklisp
-        if: steps.ql-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+          set -eu
+          if [ ! -f "$HOME/quicklisp/setup.lisp" ]; then
+            curl -fsSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+            sbcl --non-interactive \
+              --load /tmp/quicklisp.lisp \
+              --eval '(quicklisp-quickstart:install)'
+          fi
+          grep -qs 'quicklisp/setup.lisp' "$HOME/.sbclrc" 2>/dev/null ||
+            echo '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
+              >> "$HOME/.sbclrc"
+          # Prove it, here, where the message names the cause.
           sbcl --non-interactive \
-            --load /tmp/quicklisp.lisp \
-            --eval '(quicklisp-quickstart:install)' \
-            --eval '(ql-util:without-prompting (ql:add-to-init-file))'
+            --eval '(format t "~&quicklisp dist ~a~%" (ql:dist-version "quicklisp"))'
 
       - name: Core suite
         run: make test
@@ -89,7 +109,8 @@ jobs:
           apt-get update
           apt-get install -y sbcl curl \
             libegl1 libegl-mesa0 libgl1 libglx-mesa0 libgl1-mesa-dri \
-            libgbm1 mesa-utils
+            libgbm1 mesa-utils \
+            libglfw3
 
       - name: Cache Quicklisp
         id: ql-cache
@@ -98,14 +119,34 @@ jobs:
           path: ~/quicklisp
           key: quicklisp-linux-v1
 
+      # Unconditional, and deliberately not skipped on a cache hit.
+      #
+      # `ql:add-to-init-file` writes ~/.sbclrc, and ~/.sbclrc is not under
+      # the cached path.  So a cache *miss* installs Quicklisp and wires it
+      # up, while a cache *hit* restores ~/quicklisp and leaves SBCL with
+      # no idea it is there — and every later step dies with "Package QL
+      # does not exist".  That failure cannot happen on the first run of a
+      # new cache key and is certain on the second, which is the worst
+      # shape a CI bug can have.
+      #
+      # Making the step idempotent rather than conditional demotes the
+      # cache to what it should always have been: an optimisation for the
+      # download, never a thing correctness depends on.
       - name: Install Quicklisp
-        if: steps.ql-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+          set -eu
+          if [ ! -f "$HOME/quicklisp/setup.lisp" ]; then
+            curl -fsSLo /tmp/quicklisp.lisp https://beta.quicklisp.org/quicklisp.lisp
+            sbcl --non-interactive \
+              --load /tmp/quicklisp.lisp \
+              --eval '(quicklisp-quickstart:install)'
+          fi
+          grep -qs 'quicklisp/setup.lisp' "$HOME/.sbclrc" 2>/dev/null ||
+            echo '(load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))' \
+              >> "$HOME/.sbclrc"
+          # Prove it, here, where the message names the cause.
           sbcl --non-interactive \
-            --load /tmp/quicklisp.lisp \
-            --eval '(quicklisp-quickstart:install)' \
-            --eval '(ql-util:without-prompting (ql:add-to-init-file))'
+            --eval '(format t "~&quicklisp dist ~a~%" (ql:dist-version "quicklisp"))'
 
       # Report the software stack before running against it, so the log
       # says which GL made the claim.
@@ -120,6 +161,14 @@ jobs:
       # would otherwise pass this job having rendered nothing at all.
       - name: Renderer suite (software rasteriser)
         run: make test-render-ci
+
+      # The shipped binary's command line — argv, usage, exit codes.  It
+      # lives in this job rather than in `core` on purpose: cl-glfw3 opens
+      # libglfw when it is *loaded*, and core's entire claim is that it
+      # needs no graphics stack at all.  No window is opened here either;
+      # the suite calls MAIN with an argument list.
+      - name: Command-line suite
+        run: make test-app-bare
 
       # The frames the suite drew, kept when it fails.  This is a graphics
       # project: the first question about a failed render test is what it
