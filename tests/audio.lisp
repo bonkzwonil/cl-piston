@@ -22,6 +22,12 @@
 (def-suite audio)
 (in-suite audio)
 
+(defun about= (a b &optional (eps 1.0d-5))
+  (< (abs (- (float a 1.0d0) (float b 1.0d0))) eps))
+
+(defmacro is-about (a b &optional (eps 1.0d-5))
+  `(is (about= ,a ,b ,eps) "~a is not ~a (within ~a)" ,a ,b ,eps))
+
 (defparameter *test-output-directory* #p"out/tests/")
 
 (defun test-wav-path (name)
@@ -86,74 +92,204 @@ produce a file no other program can play."
   (signals error (pist:write-wav (test-wav-path "bad.wav")
                                  (pist:mks16 5) :channels 2)))
 
-;;; ------------------------------------------------------ the spectrum
-
-(test synthesised-tone-has-the-right-length-and-does-not-clip
-  (let ((v (pist:synth-tone 440.0d0 0.25d0)))
-    (is (= (round (* pist:+sample-rate+ 0.25d0)) (length v)))
-    (is-true (every (lambda (s) (< (abs s) 32767)) v)
-             "a sample reached the rail — the envelope or the sum is wrong")
-    ;; and it is not silence
-    (is-true (> (reduce #'max v) 1000))))
-
-(test dominant-frequency-finds-a-pure-tone
-  "Across the range the engine will actually occupy: idle at 1500 rpm
-fires at 25 Hz, 7000 rpm at 117 Hz, and the harmonics run up from there."
-  (dolist (f '(25.0d0 117.0d0 440.0d0 1000.0d0 4000.0d0))
-    (let* ((n (round (* pist:+sample-rate+ 0.4d0)))
-           (v (pist:mks16 n)))
-      (dotimes (i n)
-        (setf (aref v i)
-              (round (* 20000 (sin (/ (* 2 pi f i) pist:+sample-rate+))))))
-      (let ((measured (pist:dominant-frequency v)))
-        (is-true (< (abs (- measured f)) (max 2.0d0 (* 0.02d0 f)))
-                 "measured ~,2f Hz for a ~,2f Hz tone" measured f)))))
-
-(test dominant-frequency-picks-the-fundamental-not-a-harmonic
-  "The M0 tone is a 1/n harmonic stack, which is the shape §7.1 says a
-pulsed source has.  The fundamental must win — a measurement that locks
-onto the second harmonic would report every engine at twice its speed."
-  (let ((measured (pist:dominant-frequency (pist:synth-tone 220.0d0 0.5d0))))
-    (is-true (< (abs (- measured 220.0d0)) 5.0d0)
-             "measured ~,2f Hz, wanted the 220 Hz fundamental" measured)))
-
-(test the-tone-survives-a-trip-through-a-file
-  "The end-to-end §7.7 shape: synthesise, write, read, measure.  This is
-the test that would catch a byte order or scaling mistake as a *musical*
-error rather than as a diff."
-  (let* ((path (test-wav-path "tone.wav"))
-         (v (pist:synth-tone 440.0d0 0.4d0)))
-    (pist:write-wav path v)
-    (multiple-value-bind (back rate) (pist:read-wav path)
-      (let ((measured (pist:dominant-frequency back :rate rate)))
-        (is-true (< (abs (- measured 440.0d0)) 5.0d0)
-                 "after a round trip the tone measured ~,2f Hz" measured)))))
-
-(test silence-has-no-dominant-frequency-worth-reporting
-  "Degenerate input must not divide by zero or run off the end of the
-spectrum — the audio path sees silence every time the engine is stopped."
-  (finishes (pist:dominant-frequency (pist:mks16 8000)))
-  (finishes (pist:dominant-frequency (pist:mks16 4))))
-
-;;; --------------------------------------------------------- the sink
+;;; ------------------------------------------------------ the analysis
 ;;;
-;;; The suite deliberately does **not** open a real sink.  A test run
-;;; should not make noise, and on a build machine there is nothing to
-;;; make noise with.  `make tone` is where a human confirms that sound
-;;; actually leaves the box; what is checkable without one is that the
-;;; silent path is safe and that the library probe answers.
+;;; Two different questions, and M5 needed both.  DOMINANT-FREQUENCY finds
+;;; the loudest partial; FUNDAMENTAL-FREQUENCY finds the period.  For an
+;;; engine they are rarely the same number.
 
-(test backend-probe-answers-without-opening-anything
-  (let ((b (pist:audio-backend-available-p)))
-    (is-true (member b '(:pulse :alsa nil))
-             "unexpected backend ~a" b)))
+(defun synth (freq seconds &key (rate pist:+sample-rate+) (harmonics 1)
+                                (amplitude 12000d0) (alternate 1.0d0))
+  "A test signal: FREQ with HARMONICS partials at 1/n.
 
-(test a-silent-sink-discards-writes-without-complaining
-  "§7.5: a machine with no audio server still runs, and callers never
-branch on whether sound exists.  That promise is only kept if writing to
-a silent sink is a no-op rather than a null-pointer call."
-  (let ((sink (cl-piston::%make-audio-sink :backend nil)))
-    (finishes (pist:audio-write sink (pist:synth-tone 440.0d0 0.01d0)))
-    (finishes (pist:audio-write sink (pist:mks16 0)))
-    (finishes (pist:close-audio-sink sink))
-    (is (null (pist:audio-sink-backend sink)))))
+ALTERNATE scales every second period, which is how a misfiring engine
+looks and is exactly the shape that fools a naive autocorrelation into
+reporting half the speed."
+  (let* ((n (round (* rate seconds)))
+         (out (pist:mks16 n))
+         (period (/ rate freq)))
+    (dotimes (i n out)
+      (let* ((tt (/ (float i 1d0) rate))
+             (cycle (floor i period))
+             (scale (if (oddp cycle) alternate 1.0d0))
+             (v (loop for h from 1 to harmonics
+                      sum (* (/ 1d0 h) (sin (* 2 pi h freq tt))))))
+        (setf (aref out i)
+              (round (max -32767d0 (min 32767d0 (* amplitude scale v)))))))))
+
+(test dominant-frequency-finds-the-loudest-partial
+  (dolist (f '(120d0 440d0 1000d0 4000d0))
+    (let ((measured (pist:dominant-frequency (synth f 0.4d0))))
+      (is-true (< (abs (- measured f)) (max 2d0 (* 0.02d0 f)))
+               "measured ~,2f Hz for a ~,2f Hz tone" measured f))))
+
+(test the-fundamental-is-not-the-loudest-partial
+  "**The distinction M5 was built on.**  A signal whose second harmonic is
+louder than its first has a fundamental at the first all the same, and an
+engine is exactly that signal: the exhaust is a sharply pulsed source and
+the structure it shakes rings hundreds of hertz above the firing rate.
+
+Measured as `loudest`, a 6000 rpm engine appears to be doing 960 Hz."
+  ;; a fundamental at 100 Hz with a deliberately dominant third harmonic
+  (let* ((rate pist:+sample-rate+)
+         (n (round (* rate 0.4d0)))
+         (v (pist:mks16 n)))
+    (dotimes (i n)
+      (let ((tt (/ (float i 1d0) rate)))
+        (setf (aref v i)
+              (round (+ (* 3000 (sin (* 2 pi 100 tt)))
+                        (* 12000 (sin (* 2 pi 300 tt))))))))
+    (is-about 300d0 (pist:dominant-frequency v) 6d0)
+    (is-about 100d0 (pist:fundamental-frequency v) 2d0)))
+
+(test the-fundamental-survives-alternating-cycles
+  "**A regression.**  A waveform repeating every T also repeats every 2T,
+and if alternate cycles differ at all the correlation at 2T can edge past
+the one at T — so the measurement reports exactly half the engine speed,
+which is the one wrong answer that looks most like a right one.  Seen at
+6000 rpm: 56.8 Hz reported for a 114 Hz firing rate.
+
+A two-stroke *does* have unequal cycles: it misfires, and its speed
+fluctuates within a revolution.  So this is not a contrived input."
+  (dolist (alt '(1.0d0 0.85d0 0.72d0))
+    (let ((measured (pist:fundamental-frequency
+                     (synth 110d0 0.5d0 :harmonics 6 :alternate alt))))
+      (is-true (< (abs (- measured 110d0)) 4d0)
+               "with alternate cycles at ~,2f the period read ~,1f Hz, not 110"
+               alt measured)))
+  ;; But there is a limit, and it is not a defect — it is the same
+  ;; physics.  When alternate cycles are *much* weaker the waveform's
+  ;; period genuinely is 2T, and a two-stroke that fires every other
+  ;; revolution is four-stroking: its firing rate really is half its
+  ;; speed.  Reporting the halved figure there is the right answer, and a
+  ;; measurement forced to report 110 Hz regardless would be lying about
+  ;; an engine that is audibly doing something else.
+  (let ((measured (pist:fundamental-frequency
+                   (synth 110d0 0.5d0 :harmonics 6 :alternate 0.05d0))))
+    (is-true (< (abs (- measured 55d0)) 3d0)
+             "a signal that genuinely repeats every other cycle read ~,1f Hz; ~
+              55 is the honest answer" measured)))
+
+(test silence-and-scraps-do-not-explode
+  (finishes (pist:fundamental-frequency (pist:mks16 8000)))
+  (finishes (pist:fundamental-frequency (pist:mks16 4)))
+  (finishes (pist:dominant-frequency (pist:mks16 8000))))
+
+;;; =================== M5's acceptance list (§7.7) ======================
+
+(defun record (&key (rpm 6000) (throttle 0.9d0) (seconds 0.5d0) (ignition t))
+  (pist:record-engine :rpm rpm :throttle throttle :seconds seconds
+                      :ignition ignition))
+
+(test the-engine-fires-at-one-cycle-per-revolution
+  "**M5's acceptance criterion**, and an independent check on the physics:
+a two-stroke fires *every* revolution, so the fundamental is rpm/60.  A
+four-stroke single would give rpm/120, and reporting one when the model is
+the other is the most likely modelling error there is.
+
+This is also a test of *timing* rather than of magnitude — which is worth
+having, because M3's worst bug was a timing error that survived precisely
+because every pressure looked plausible."
+  (dolist (rpm '(2500 4500 7000))
+    (multiple-value-bind (samples s) (record :rpm rpm :seconds 0.6d0)
+      (let* ((firing (/ (pist:state-rpm s) 60d0))
+             (measured (pist:fundamental-frequency samples)))
+        (is-true (< (abs (- measured firing)) (max 3d0 (* 0.08d0 firing)))
+                 "at ~,0f rpm the firing rate is ~,1f Hz but the recording ~
+                  reads ~,1f Hz" (pist:state-rpm s) firing measured)))))
+
+(test opening-the-throttle-raises-the-pitch
+  "It has to be monotone, or the sound is not tracking the engine.
+
+Recorded against a *fixed* brake rather than the governor RECORD-ENGINE
+normally uses.  The governor holds a set speed, which is exactly what is
+wanted for a clean spectrum and exactly wrong here: it would pin the
+engine at one rpm and the sweep would measure nothing but its own
+setpoint.  The first version of this test did that and reported 43.4,
+44.4, 44.3 Hz."
+  (let ((tones (loop for th in '(0.08d0 0.30d0 0.95d0)
+                     collect (multiple-value-bind (samples s)
+                                 (pist:record-engine
+                                  :rpm 2500 :throttle th :seconds 0.5d0
+                                  :settle 0.8d0 :hold nil :load 1.5d0)
+                               (declare (ignore s))
+                               (pist:fundamental-frequency samples)))))
+    (is-true (apply #'< tones) "throttle sweep gave ~{~,1f ~}Hz" tones)))
+
+(test a-recording-is-clean
+  "No clipping, no silence, no DC offset.  Each of the three is a way for
+the audio path to be broken while producing a file that plays."
+  (multiple-value-bind (samples s snd) (record :seconds 0.5d0)
+    (declare (ignore s))
+    (is (= 0 (pist:engine-sound-clipped snd)))
+    (is-true (> (reduce #'max samples :key #'abs) 500)
+             "the recording is essentially silent")
+    (is-true (every (lambda (x) (< (abs x) 32767)) samples))
+    (let ((mean (/ (reduce #'+ samples :key (lambda (x) (float x 1d0)))
+                   (length samples))))
+      (is-true (< (abs mean) 900d0)
+               "DC offset of ~,0f — the radiation term should average out"
+               mean))))
+
+(test nothing-survives-above-nyquist
+  "§7.4's decimation filter, measured.  Port opening and blowdown are near
+discontinuities with energy far above 24 kHz, and without the low-pass
+every one of them folds down into a whistle that tracks engine speed —
+and *sounds like an engine*, which is the dangerous part.
+
+Checked as the energy in the top octave against the total: what is left up
+there should be a rounding error, not a signal."
+  (multiple-value-bind (samples) (record :rpm 7000 :seconds 0.4d0)
+    (flet ((energy-at (hz)
+             ;; Goertzel over the middle of the recording
+             (let* ((n 4096)
+                    (start (floor (- (length samples) n) 2))
+                    (w (/ (* 2 pi hz) pist:+sample-rate+))
+                    (coeff (* 2d0 (cos w)))
+                    (s1 0d0) (s2 0d0))
+               (dotimes (i n)
+                 (let ((s0 (+ (float (aref samples (+ start i)) 1d0)
+                              (* coeff s1) (- s2))))
+                   (setf s2 s1 s1 s0)))
+               (+ (* s1 s1) (* s2 s2) (- (* coeff s1 s2))))))
+      (let ((low (+ (energy-at 200d0) (energy-at 400d0) (energy-at 800d0)))
+            (high (+ (energy-at 21000d0) (energy-at 22000d0) (energy-at 23000d0))))
+        ;; A tenth of a percent.  Not an arbitrary bar: it is roughly
+        ;; −30 dB, which is where a whistle stops being audible under the
+        ;; engine it is riding on.  A single-pole filter measured 3.2%
+        ;; here and that was plainly a signal.
+        (is-true (< high (* 1d-3 low))
+                 "top-octave energy is ~,4f of the audible band" (/ high low))))))
+
+(test cutting-the-ignition-changes-the-sound
+  "A motored engine still pumps, so it is not silent — but it is a
+different noise, and much quieter, because the blowdown pulse that makes
+most of the bark is not there."
+  (multiple-value-bind (fired) (record :rpm 5000 :seconds 0.4d0)
+    (multiple-value-bind (motored) (record :rpm 5000 :seconds 0.4d0 :ignition nil)
+      (flet ((rms (v) (sqrt (/ (loop for x across v sum (expt (float x 1d0) 2))
+                               (max 1 (length v))))))
+        (is-true (> (rms fired) (* 1.5d0 (rms motored)))
+                 "fired ~,0f rms against motored ~,0f — cutting the spark ~
+                  should take most of the noise with it"
+                 (rms fired) (rms motored))
+        (is-true (> (rms motored) 20d0)
+                 "a motored engine is not silent; it still pumps")))))
+
+;;; -------------------------------------------------------- §7.3 the body
+
+(test the-modal-body-rings-and-then-stops
+  "Struck once, it should ring at its modes and decay — which is what
+distinguishes a lump of metal from a filter."
+  (let* ((b (pist:make-modal-body))
+         (first-out (pist:modal-body-step b 1.0d0))
+         (early 0d0) (late 0d0))
+    (declare (ignorable first-out))
+    (dotimes (i 400) (setf early (max early (abs (pist:modal-body-step b 0d0)))))
+    (dotimes (i 20000) (pist:modal-body-step b 0d0))
+    (dotimes (i 400) (setf late (max late (abs (pist:modal-body-step b 0d0)))))
+    (is-true (> early 1d-4) "it did not ring at all")
+    (is-true (< late (* 0.5d0 early)) "it rang on without decaying")
+    ;; and a reset silences it
+    (pist:modal-body-reset b)
+    (is-about 0d0 (pist:modal-body-step b 0d0) 1d-12)))

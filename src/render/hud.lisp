@@ -436,6 +436,7 @@ Returns (values width height), the same numbers HUD-PANEL-SIZE gives."
     :rule
     ("0 - 9" . "THROTTLE")
     ("I" . "IGNITION ON/OFF")
+    ("M" . "MUTE")
     ("UP / DOWN" . "KICK / BRAKE")
     ("SPACE" . "PAUSE")
     ("+ / -" . "TIME")
@@ -468,7 +469,8 @@ most of why."
         (format nil "~D%" (max 1 (round (* 100 (/ open full))))))))
 
 (defun engine-hud-rows (e s &key (fps 0.0) (speed 1.0) section paused
-                                 drive brake (throttle 0.0) (ignition t))
+                                 drive brake (throttle 0.0) (ignition t)
+                                 (sound nil))
   "The telemetry panel's rows.
 
 Every number is read from the model on the spot rather than accumulated
@@ -529,6 +531,7 @@ simulation that could disagree with the first."
                                                        cycles))))))
           :rule
           (cons "THROTTLE" (format nil "~D%" (round (* 100 throttle))))
+          (cons "SOUND" (or sound "-"))
           (cons "TIME" (format nil "~,4FX" speed))
           (cons "SECTION" (if section (format nil "~,1F MM" (* 1d3 section)) "OFF"))
           (cons "STATE" (cond (paused "PAUSED")
@@ -540,7 +543,8 @@ simulation that could disagree with the first."
 
 (defun draw-engine-hud (h e s vw vh &key (fps 0.0) (speed 1.0) section
                                          paused drive brake (keys t)
-                                         (throttle 0.0) (ignition t))
+                                         (throttle 0.0) (ignition t)
+                                         (sound nil))
   "Both panels, plus the exhaust-opening bar along the bottom."
   (declare (type hud h))
   (let ((theta (engine-state-theta s)))
@@ -549,7 +553,8 @@ simulation that could disagree with the first."
         (hud-panel h 14.0 14.0
                    (engine-hud-rows e s :fps fps :speed speed :section section
                                         :paused paused :drive drive :brake brake
-                                        :throttle throttle :ignition ignition)
+                                        :throttle throttle :ignition ignition
+                                        :sound sound)
                    :title "ENGINE" :scale 2.0)
       (declare (ignore w))
       (when keys

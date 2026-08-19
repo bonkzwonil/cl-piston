@@ -99,6 +99,10 @@
    #:state-imep #:state-indicated-power #:state-delivery-ratio
    #:state-trapping-efficiency #:state-scavenging-efficiency
    #:*combustion-crank-step* #:burn-elapsed
+   #:port-flows #:compute-port-flows #:state-port-flows
+   #:port-flows-exhaust-out #:port-flows-exhaust-in
+   #:port-flows-transfer-in #:port-flows-transfer-back
+   #:port-flows-inlet-in #:port-flows-inlet-back
 
    ;; render/png (system cl-piston/render)
    #:write-png #:crc32 #:adler32
@@ -148,5 +152,16 @@
    ;; audio/backend — PulseAudio, ALSA behind it (§7.5)
    #:audio-sink #:open-audio-sink #:close-audio-sink #:audio-write
    #:audio-sink-backend #:with-audio-sink #:audio-backend-available-p
-   ;; audio/tone — the M0 acceptance sound, deleted at M5
-   #:m0-tone #:synth-tone #:dominant-frequency))
+   ;; audio/analysis — §7.7, measuring sound without listening to it
+   #:dominant-frequency #:fundamental-frequency
+   ;; audio/body — §7.3 the structure that rings
+   #:mode #:make-mode #:mode-step #:modal-body #:make-modal-body
+   #:modal-body-step #:modal-body-reset #:*body-modes*
+   ;; audio/source — §7.1 radiation, §7.4 the sample rate
+   #:engine-sound #:make-engine-sound #:sound-step #:sound-samples
+   #:engine-sound-peak #:engine-sound-clipped #:engine-sound-body
+   #:record-engine #:listen-to-engine #:render-sound-gallery #:*sound-gallery*
+   #:*listener-distance* #:*full-scale-pressure* #:*intake-gain*
+   #:*slap-gain* #:*audio-lowpass-hz* #:+air-density+ #:*dyno-gain*
+   #:sound-drain #:live-audio #:start-live-audio #:live-audio-push
+   #:stop-live-audio #:audio-playable-p #:*audio-speed-range*))

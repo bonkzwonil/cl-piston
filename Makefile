@@ -50,7 +50,7 @@ TONE_WAV  ?= out/m0-tone.wav
 export CL_SOURCE_REGISTRY := $(CURDIR):
 
 .PHONY: all test test-audio test-render test-render-mesa test-render-ci \
-        test-render-bare test-all smoke smoke-mesa tone sound-gallery \
+        test-render-bare test-all smoke smoke-mesa listen sound-gallery \
         live gallery repl clean
 
 all: test
@@ -130,22 +130,26 @@ smoke-mesa:
 	  --eval '(ql:quickload :cl-piston/render :silent t)' \
 	  --eval '(pist:headless-frame :path #p"out/m2-smoke-mesa.png")'
 
-## tone — M0's audio half end to end: synthesise, write a WAV, and play
-## it.  **This one makes a noise**, which is the point: it is the only
-## target that needs a human, and everything else about the audio path is
-## checked by `make test-audio` against files.
-tone:
+## listen — run the engine and play it.  **This one makes a noise**, which
+## is the point: it is the only target that needs a human, and everything
+## else about the audio path is checked by `make test-audio` against files.
+##   RPM=1800 THROTTLE=0.06 make listen   an idle, misfiring
+##   RPM=7000 THROTTLE=0.95 make listen   wide open
+RPM ?= 6000
+THROTTLE ?= 0.9
+SECONDS ?= 2.0
+listen:
 	$(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/audio :silent t)' \
-	  --eval '(pist:m0-tone :path #p"$(TONE_WAV)")'
+	  --eval '(pist:listen-to-engine :rpm $(RPM) :throttle $(THROTTLE) :seconds $(SECONDS))'
 
-## sound-gallery — write the audio files without playing anything, the
-## way `make gallery` will write images.  At M0 that is one tone; from M5
-## it is the engine at a range of speeds and throttle openings (§7.7).
+## sound-gallery — record the engine at a range of conditions and write
+## WAVs, opening no sound card at all (§7.7).  The audio equivalent of
+## `make gallery`, and what the spectral tests measure.
 sound-gallery:
 	$(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/audio :silent t)' \
-	  --eval '(pist:m0-tone :path #p"$(TONE_WAV)" :play nil)'
+	  --eval '(pist:render-sound-gallery)'
 
 ## live — the interactive window (§8).  The window lists its keys on
 ## stdout when it opens; `h` toggles that.

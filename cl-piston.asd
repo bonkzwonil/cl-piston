@@ -60,14 +60,18 @@
   ;; Its own system for the same reason /render is: a headless run must be
   ;; able to produce and check sound with no server anywhere, and the core
   ;; must not acquire a foreign dependency for the sake of it.
+  ;; sb-thread for the writer of §7.6: the simulation must never block on
+  ;; the sound card, and the sound card must never wait on the simulation.
   :depends-on ("cl-piston" "cffi")
   :serial t
   :pathname "src/audio"
   :components ((:file "wav")
                (:file "backend")
-               ;; The M0 acceptance sound.  Deleted at M5, when
-               ;; audio/source.lisp radiates from real port flow.
-               (:file "tone"))
+               ;; §7.3 the structure, §7.1 what shakes it.  The M0
+               ;; placeholder tone is gone, as §9 said it would be.
+               (:file "body")
+               (:file "source")
+               (:file "analysis"))
   :in-order-to ((test-op (test-op "cl-piston/audio-test"))))
 
 (defsystem "cl-piston/live"
@@ -75,7 +79,7 @@
   ;; The same preload as the headless path, and for the same reason: the
   ;; window's GL and the process's GL have to be one implementation (§5.8).
   :defsystem-depends-on ("cl-piston-gl-preload")
-  :depends-on ("cl-piston/render" "cl-glfw3")
+  :depends-on ("cl-piston/render" "cl-piston/audio" "cl-glfw3")
   :serial t
   :pathname "src/live"
   :components ((:file "window")))

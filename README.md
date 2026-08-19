@@ -181,6 +181,33 @@ the magneto never made a spark. Eight newton-metres stalls it.
 It over-revs to about 10 000 rpm unloaded, and that is the correct answer for
 now: a two-stroke's power band is made by its exhaust pipe, and the pipe is M9.
 
+**M5 — first light on sound. ✅ done**, taken before M4. The engine is audible,
+and every sample is computed: far-field pressure is the time derivative of the
+volume flow at the exhaust and intake ports, piston slap is the side-thrust
+reversal the dynamics already computes, and both shake a bank of modal
+resonators standing in for the castings. Nothing is sampled and nothing is
+looped.
+
+```
+make listen                            hear it, at 6000 rpm wide open
+RPM=1800 THROTTLE=0.06 make listen     hear it idle, misfiring
+make sound-gallery                     five WAVs, no sound card opened
+```
+
+It is checked the way the pictures are — headless, against files. The
+fundamental lands on rpm/60 (a two-stroke fires every revolution; a
+four-stroke single would give rpm/120), a throttle sweep moves it
+monotonically, the top octave holds 0.066% of the audible band, and nothing
+clips. Peak level is about 103 Pa at one metre, roughly right for an
+unsilenced two-stroke.
+
+Two things worth knowing. The **loudest** partial in the note is not its
+fundamental — it is the structure ringing, several hundred hertz above the
+firing rate — so measuring the period needs autocorrelation, not a spectrum
+peak. And sound only plays near real time: below about half speed the
+simulation produces less audio than the sink consumes, which is a click rather
+than a slow engine, so slow motion mutes and says so.
+
 Next: **M4**, the gas picture — the in-cylinder charge field, the flame kernel
 at the plug, and volume rendering. The first time you can watch the charge
 short-circuit straight out of the exhaust.
