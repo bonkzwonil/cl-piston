@@ -386,6 +386,28 @@ draw and then capture once. It is recorded because "read it back halfway
 through building the frame" is a natural thing to want to do, and the
 failure is silent.
 
+### A solid of revolution cannot be seen to spin
+
+M2's whole promise was that you could watch the mechanism turn, and the
+flywheel — the part specifically described as visibly earning its keep — is
+perfectly axisymmetric. A spinning one and a stationary one produce the *same
+image*. Not approximately: identically, to the last pixel.
+
+No amount of shading fixes it, because there is nothing there to distinguish.
+It is a case where the honest model and the useful picture genuinely diverge,
+and the resolution is to add something real engines have anyway: twelve
+alternating sectors round the rim with one in a contrasting colour, which
+gives absolute position as well as motion. Real flywheel magnetos carry timing
+marks for exactly the reason we needed them.
+
+The marks are computed in **object space**, which is the part that would be
+easy to get wrong: a pattern keyed to world position would paint itself onto
+the scene and leave the wheel looking motionless while the marks slid over it.
+
+Filed under things the design could not have predicted. Nothing in §5.2 was
+wrong; it simply did not occur to anyone that the part chosen to demonstrate
+rotation was the one part incapable of showing it.
+
 ### The gallery is ten times bigger on disk than it needs to be
 
 `render/png.lisp` emits **stored** deflate blocks — a valid zlib stream that

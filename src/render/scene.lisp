@@ -22,6 +22,10 @@
   (count 0 :type fixnum)                ; indices, not triangles
   (albedo (v3 0.6 0.6 0.6) :type vec3)
   (gloss 0.5f0 :type f32)
+  ;; Radius at which this part's rim marks reach full scale, metres, or 0
+  ;; for a part that carries none.  Only the axisymmetric parts need them
+  ;; — see the commentary in the fragment shader.
+  (mark 0.0f0 :type f32)
   ;; How this part moves.  A function of (engine, theta) returning a mat4,
   ;; and every one of them is in render/mesh.lisp reading engine/geom —
   ;; so the renderer never computes a position, it only asks for one.
@@ -33,7 +37,7 @@
   (empty-vao 0 :type unsigned-byte)
   (parts nil :type list))
 
-(defun upload-mesh (m albedo gloss matrix-fn)
+(defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0))
   "Put M on the GPU.  Requires a current context."
   (declare (type mesh m))
   (let ((vao (gl:gen-vertex-array))
@@ -61,7 +65,8 @@
     (gl:bind-vertex-array 0)
     (%make-scene-part :name (mesh-name m) :vao vao :vbo vbo :ebo ebo
                       :count (length idx) :albedo albedo
-                      :gloss (float gloss 1.0f0) :matrix-fn matrix-fn)))
+                      :gloss (float gloss 1.0f0) :matrix-fn matrix-fn
+                      :mark (float mark 1.0f0))))
 
 (defparameter *materials*
   ;; name        albedo r g b        gloss
@@ -93,16 +98,19 @@ section, not from colouring parts to tell them apart.")
                                               *background-fragment-glsl*)
             :empty-vao (gl:gen-vertex-array))))
     (setf (scene-parts s)
-          (loop for (mesh fn) in (list (list (make-crankcase-mesh e) #'static-matrix)
-                                       (list (make-barrel-mesh e) #'static-matrix)
-                                       (list (make-head-mesh e) #'static-matrix)
-                                       (list (make-crank-mesh e) #'crank-matrix)
-                                       (list (make-flywheel-mesh e) #'crank-matrix)
-                                       (list (make-rod-mesh e) #'rod-matrix)
-                                       (list (make-piston-mesh e) #'piston-matrix))
+          (loop for (mesh fn mark)
+                  in (list (list (make-crankcase-mesh e) #'static-matrix 0.0)
+                           (list (make-barrel-mesh e) #'static-matrix 0.0)
+                           (list (make-head-mesh e) #'static-matrix 0.0)
+                           (list (make-crank-mesh e) #'crank-matrix
+                                 (engine-web-radius e))
+                           (list (make-flywheel-mesh e) #'crank-matrix
+                                 (engine-flywheel-radius e))
+                           (list (make-rod-mesh e) #'rod-matrix 0.0)
+                           (list (make-piston-mesh e) #'piston-matrix 0.0))
                 collect (multiple-value-bind (albedo gloss)
                             (%material (mesh-name mesh))
-                          (upload-mesh mesh albedo gloss fn))))
+                          (upload-mesh mesh albedo gloss fn mark))))
     s))
 
 (defun destroy-scene (s)
@@ -172,6 +180,8 @@ engine.  Everything with z greater than it is discarded (§5.3)."
         (%uniform-v3 prog "u_albedo" (scene-part-albedo p))
         (let ((loc (gl:get-uniform-location prog "u_gloss")))
           (when (>= loc 0) (gl:uniformf loc (scene-part-gloss p))))
+        (let ((loc (gl:get-uniform-location prog "u_mark")))
+          (when (>= loc 0) (gl:uniformf loc (scene-part-mark p))))
         (gl:bind-vertex-array (scene-part-vao p))
         (%gl:draw-elements :triangles (scene-part-count p)
                            :unsigned-int (cffi:null-pointer)))

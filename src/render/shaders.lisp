@@ -21,10 +21,15 @@ uniform vec4 u_section;   // xyz = plane normal, w = offset.  Keep n·p <= w.
 
 out vec3 v_world;
 out vec3 v_normal;
+out vec3 v_object;
 
 void main() {
     vec4 world = u_model * vec4(a_pos, 1.0);
     v_world = world.xyz;
+    // Object space as well as world space.  A marking painted on a part
+    // has to turn *with* the part, which means it has to be a function of
+    // where it is on the part rather than of where the part currently is.
+    v_object = a_pos;
     // The model transforms are rigid — rotations and translations only
     // (see render/mesh.lisp), so the plain upper 3x3 carries normals
     // correctly and no inverse transpose is needed.  If a non-uniform
@@ -43,11 +48,13 @@ void main() {
 (defparameter *solid-fragment-glsl* "#version 450 core
 in vec3 v_world;
 in vec3 v_normal;
+in vec3 v_object;
 out vec4 frag;
 
 uniform vec3 u_eye;
 uniform vec3 u_albedo;
 uniform float u_gloss;
+uniform float u_mark;   // 0 = plain, > 0 = timing marks on the rim
 
 // Three lights, and none of them is physical.  A key from over the
 // viewer's shoulder to read the form, a cool fill from the opposite side
@@ -88,9 +95,41 @@ void main() {
     // for nested cylinders -- a bore, a piston, a skirt -- it is very
     // nearly the same picture for a fraction of the machinery.  5.3
     // records the difference.
+    // ---- timing marks --------------------------------------------
+    //
+    // A solid of revolution has no visual cue for rotation whatsoever.
+    // The flywheel and the crank web are both perfectly axisymmetric, so
+    // a spinning one and a stationary one are the *same image*, so the
+    // instruction to watch the flywheel carry the engine down is one that
+    // cannot be followed.  This is not a shortcoming of the lighting: no
+    // shading model can tell them apart, because there is nothing there to
+    // tell apart.
+    //
+    // So the rim is marked.  Like the warm cut tint of 5.3 this is a
+    // declared convention rather than a physical quantity -- but it is a
+    // mild one, because a real flywheel magneto carries timing marks for
+    // exactly the same reason: somebody needed to see where it was.
+    //
+    // In object space, so the marks turn with the part.  Anything else
+    // would paint them onto the world and leave the wheel looking still.
+    vec3 albedo0 = u_albedo;
+    if (u_mark > 0.0) {
+        float r = length(v_object.xy);
+        float rr = r / max(u_mark, 1e-6);          // 1.0 at the rim
+        if (rr > 0.55) {
+            float a = atan(v_object.y, v_object.x);
+            float sector = floor((a + 3.14159265) / (6.2831853 / 12.0));
+            float band = mod(sector, 2.0);
+            albedo0 = mix(albedo0, albedo0 * 0.45, band * 0.85);
+            // one sector brighter than the rest: a single mark reads as a
+            // *position*, where a checker alone reads only as motion
+            if (sector == 0.0) albedo0 = mix(u_albedo, vec3(0.92, 0.72, 0.28), 0.80);
+        }
+    }
+
     float facing = gl_FrontFacing ? 1.0 : -1.0;
     n *= facing;
-    vec3 albedo = gl_FrontFacing ? u_albedo : mix(u_albedo, CUT_TINT, 0.80);
+    vec3 albedo = gl_FrontFacing ? albedo0 : mix(albedo0, CUT_TINT, 0.80);
     float gloss = gl_FrontFacing ? u_gloss : 0.10;
 
     float key = max(dot(n, KEY_DIR), 0.0);

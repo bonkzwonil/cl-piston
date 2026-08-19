@@ -298,7 +298,79 @@ over precisely where the crank-angle bound would have been meaningless anyway.
 It also turns out to be where §7.4's audio floor belongs, and to make it
 simpler than it looked — see there.
 
-### 3.5 Combustion — the Wiebe function, and why the throttle feels like one
+### 3.5 Ignition and combustion
+
+**On the name.** A *glow* plug is what methanol–nitro model engines use: it
+stays hot, needs no timing and no electrical system, and the charge lights
+whenever conditions reach it. A *spark* plug is what a petrol engine uses, and
+§1.1's subject is a petrol scooter engine — so what is modelled here is spark
+ignition, fired by a magneto in the flywheel. The distinction is not
+pedantry: half of what follows exists only because the spark has to be
+*generated*, at a time, by a machine that is itself being turned by the engine.
+
+#### The spark is an event, not a parameter
+
+Combustion begins because something lights it. Until M3 the plan had ignition
+as a bare angle `θ_ign` feeding the heat-release curve below, which is enough
+to make a running engine run and not enough to make a stopped one start. The
+model therefore carries a spark with three properties:
+
+- **When.** `θ_ign`, 10–30° BTDC, a control (§8.2).
+- **Whether.** A spark either happens or it does not, and a cycle with no
+  spark releases no heat at all. This is what makes an engine that is turning
+  over fail to fire, which is most of §3.11.
+- **How strong.** See the magneto, below.
+
+#### The magneto, and why kicking harder helps twice
+
+A 50 cm³ two-stroke has no battery. Ignition energy comes from magnets in the
+flywheel passing a coil, so the induced EMF goes as the rate of flux change:
+
+```
+V ∝ dΦ/dt ∝ ω
+```
+
+Spark energy therefore **scales with crank speed**, and below some threshold
+speed there is no usable spark at all.
+
+This is worth the modelling because it changes the answer to §3.11's central
+question. A slow kick fails for two independent reasons, not one: the flywheel
+carries too little energy to survive the next compression *and* the magneto
+never made a spark to survive it with. The second is the one a rider actually
+experiences — an engine that will not fire however long it is turned over
+slowly — and it falls out of one term rather than being a rule.
+
+It also means the flywheel is doing three jobs at once: smoothing torque
+(§3.9), carrying the engine past both dead centres, and generating the
+ignition. Removing mass from it does all three kinds of damage.
+
+#### Ignition delay and the flame kernel
+
+A spark does not release heat; it starts a kernel that does. Between the spark
+and appreciable heat release there is a delay, longer when the charge is cold,
+dilute or slow-moving:
+
+```
+Δθ_delay = f(density, residual fraction, ω)
+```
+
+The Wiebe window opens at `θ_ign + Δθ_delay`, not at `θ_ign`. At M4 this is
+also the moment §5.5's flame kernel appears at the electrode.
+
+#### Misfire, and the two-stroke's rough idle
+
+If the kernel cannot propagate — too much residual, too little fresh charge —
+the cycle produces *no* heat release. It misfires.
+
+This matters because it is the honest mechanism behind a behaviour §3.5
+previously attributed entirely to burn duration. A two-stroke at small throttle
+traps a great deal of its own exhaust, and past some residual fraction the
+mixture will not reliably light. So it fires, then misfires, then fires — which
+is the four-stroking that anybody who has idled one has heard. Both mechanisms
+are real and both belong: a slow burn makes idle weak, and intermittent misfire
+makes it *lumpy*, and only the second explains the sound.
+
+#### Heat release — the Wiebe function
 
 Heat release as a burned mass fraction:
 
@@ -461,8 +533,11 @@ first fires, that the cycle produces more work than the following compression
 stroke costs before the flywheel runs out of energy. Kick it hard with the
 throttle shut: the case fills poorly, the burn is slow and weak, it fires
 once and stops. Kick it hard with the throttle cracked: it catches. Kick it
-gently: `τ_0` wins during the first compression and it never reaches ignition
-speed at all.
+gently and it fails twice over — `τ_0` wins during the first compression, and
+the magneto (§3.5) never turned fast enough to make a spark in the first
+place. That second failure is the one that matches experience: an engine
+turned over slowly will not fire *however long you keep turning it*, which no
+argument about flywheel energy alone can explain.
 
 **Idling** is a genuine equilibrium — a small throttle opening at which the
 work of one cycle exactly covers friction — and it is an unstable-ish one,
@@ -479,6 +554,17 @@ different points, and if the model is right they are free.
 Numeric, checkable headless, and banded rather than pointwise, because a
 model of this class should be asked for the right order of magnitude and the
 right *shape*, not for three significant figures.
+
+**Ignition** — added at M3 with the spark (§3.5):
+
+- A cycle with no spark releases exactly zero heat.
+- Below the magneto's threshold speed no spark occurs, so an engine cranked
+  slowly never fires no matter how many revolutions it is given.
+- Above it, ignition timing shifts peak pressure the way advancing and
+  retarding a real engine does: earlier spark, earlier and higher peak.
+- Residual fraction above the misfire limit produces a cycle with no heat
+  release, and the population of misfires at small throttle is what makes
+  idle lumpy rather than merely weak.
 
 **Structural** — must hold exactly, and hold at every step:
 
@@ -826,19 +912,27 @@ engine is actually carrying.
 
 **Nothing is bolted to it.** There is a plug boss but no plug, an inlet
 port but no carburettor and no fuel line, an exhaust port but no stub or
-pipe, a flywheel but no magneto. This is not abstraction — the engine is
-*modelled* as though they were there — but it is a gap, and three of the
-four are attachment points for physics that arrives later:
+pipe, a flywheel but no visible magneto. That is a gap rather than an
+abstraction, and the four are not equally urgent:
 
-| Missing part | What later needs it |
+| Missing part | Status |
 |---|---|
-| Spark plug, with its gap in the right place | §5.5's flame kernel starts at the electrode, not at the chamber centre |
-| Carburettor, throttle slide, fuel line | §3.7's throttle is a discharge-coefficient multiplier with no visible cause; §8.2's slider should be seen to move something |
-| Exhaust stub | M9's expansion chamber bolts to it, and its length is part of the tuned system |
-| Magneto and coil | Ignition timing (§3.5) is a slider with nothing to point at |
+| **Spark plug**, gap in the right place | **Physics, not decoration.** §3.5 fires a spark and §5.5's flame kernel starts at the electrode rather than at the chamber centre. Its position is needed at M4; its model at M4.1. |
+| **Magneto**, on the flywheel | **Physics.** §3.5's spark energy scales with crank speed because the flywheel generates it. The part is cosmetic; the term is not. |
+| **Exhaust stub** | M9's expansion chamber bolts to it, and its length is part of the tuned system. |
+| **Carburettor**, throttle slide, fuel line | **Deliberately deferred.** The model assumes a prepared petrol–oil–air mixture arriving at the inlet, and §3.7's throttle is a discharge-coefficient multiplier on that. Metering, atomisation and the oil fraction are a project of their own and buy nothing the rest of the design needs. The part earns its place at M4.1 for one reason only: §8.2's throttle slider should visibly move something. |
 
-So they are geometry with a job, not decoration, and they belong in the
-parameter block like everything else.
+So the first three are geometry with a job and belong in the parameter block
+like everything else. The fourth is scenery, and is honest about it.
+
+**One thing that is *not* deferred: the flywheel is marked.** A solid of
+revolution has no cue for rotation whatsoever — a spinning flywheel and a
+stationary one are the same image, so "watch the flywheel carry it down" was
+an instruction that could not be followed. Twelve alternating sectors round
+the rim with one in a contrasting colour fix it, and give an absolute position
+as well as motion. Like the cut tint of §5.3 this is a declared convention
+rather than a measurement, and a mild one: real flywheel magnetos carry timing
+marks for exactly the same reason.
 
 **M4.1 is where both of these land**, and the placement is the argument.
 Doing the materials before the gas of §5.4 would mean designing a lighting
@@ -1286,39 +1380,53 @@ torque, which is §3.9's equation of motion with the gas force at atmosphere
 and is enough to watch the flywheel do its job on the coast-down. The
 milestone list above has been corrected.
 
-**M3 — it fires.** `engine/gas`, `engine/scavenge`, `engine/cycle`: the 0D
-thermodynamics, port flow, Wiebe, Woschni, Benson–Brandham. *Ends when the
-§3.12 acceptance list passes* — structural checks exactly, behavioural bands
-approximately. It starts, idles, revs, responds to the throttle, and stalls
-under load. **This is the milestone that decides whether the physics is right,
-and it is checked headless.**
+**M3 — it fires.** `engine/gas`, `engine/scavenge`, `engine/ignition`,
+`engine/cycle`: the 0D thermodynamics, port flow, the spark and the magneto,
+Wiebe, Woschni, Benson–Brandham. The parameter block gains an ignition group —
+timing, magneto threshold speed, misfire residual limit — alongside the
+geometry.
+
+*Ends when the §3.12 acceptance list passes*, ignition rows included:
+structural checks exactly, behavioural bands approximately. It starts, idles
+(lumpily, because it misfires), revs, responds to the throttle, and stalls
+under load — and it refuses to fire at all when cranked below the magneto's
+threshold, however long you keep turning it. **This is the milestone that
+decides whether the physics is right, and it is checked headless.**
 
 **M4 — the gas picture.** The in-cylinder charge field, the advection
 template, volume raymarching, the flame kernel. *Ends when* short-circuit loss
 is visible as a ribbon out of the exhaust port and the displacement-to-mixing
 transition can be watched happening.
 
-**M4.1 — the ancillaries, and what things are made of.** Interleaved
-rather than planned, and scheduled *after* M4 for the reason §5.9 gives:
-the lighting has to be designed once, with the glowing gas already in the
-scene, rather than twice.
+**M4.1 — the ancillaries, and what things are made of.** Interleaved rather
+than planned, and scheduled *after* M4 for the reason §5.9 gives: the lighting
+has to be designed once, with the glowing gas already in the scene, rather
+than twice.
 
-Two halves. The **ancillaries** of §5.9's table — spark plug with its gap
-where the flame will start, carburettor with a throttle slide that visibly
-moves, fuel line, exhaust stub for M9's pipe to bolt to, magneto. All
-generated from the parameter block, all positioned by numbers the physics
-already uses.
+**The ancillaries** of §5.9's table, all generated from the parameter block
+and positioned by numbers the physics already uses: the spark plug with its
+gap where §3.5's kernel starts, the magneto on the flywheel, the exhaust stub
+M9's pipe bolts to, and — last and purely so the throttle slider has something
+visible on the other end of it — a carburettor with a slide that moves.
 
-And the **materials**: per-part roughness and metalness instead of one
-albedo, so sand-cast aluminium, machined aluminium, forged piston alloy,
-steel and ceramic read as different substances; an environment term so
-metal reflects something rather than nothing; and screen-space ambient
-occlusion, which on a scene of nested cylinders does more for legibility
-than any other single addition available.
+**The materials**, in the order they pay:
 
-*Ends when* a viewer can tell the castings from the machined surfaces
-without being told, and the throttle slider has something visible on the
-other end of it.
+1. **Screen-space ambient occlusion.** The largest single legibility win
+   available on a machine of nested cylinders, and the reason this milestone
+   waits for M4: it interacts directly with a glowing chamber.
+2. **Per-part roughness and metalness** instead of one albedo, so sand-cast
+   aluminium, machined aluminium, forged piston alloy, hardened steel, ceramic
+   and copper read as different substances — which is information the engine
+   is already carrying and the picture currently throws away.
+3. **Surface finish**, which on an engine is where the material is: a barrel is
+   sand-cast outside and honed inside, a crown is machined, a skirt is
+   graphite-coated. The same alloy in three finishes looks like three things.
+4. **An environment term**, so metal reflects something rather than nothing.
+   Small next to the others, and the thing that stops polished steel looking
+   like grey plastic.
+
+*Ends when* a viewer can tell the castings from the machined surfaces without
+being told.
 
 **M5 — first light on sound.** `cl-piston/audio` end to end: the §7.1 monopole
 radiation from exhaust and intake port flow, the §7.4 step-rate floor and
