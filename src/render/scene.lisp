@@ -21,7 +21,9 @@
   (ebo 0 :type unsigned-byte)
   (count 0 :type fixnum)                ; indices, not triangles
   (albedo (v3 0.6 0.6 0.6) :type vec3)
-  (gloss 0.5f0 :type f32)
+  (gloss 0.5f0 :type f32)                ; roughness, 0 mirror to 1 matte
+  (metal 1.0f0 :type f32)
+  (cast 0.3f0 :type f32)
   ;; Radius at which this part's rim marks reach full scale, metres, or 0
   ;; for a part that carries none.  Only the axisymmetric parts need them
   ;; — see the commentary in the fragment shader.
@@ -45,7 +47,8 @@
   (gas-h 0 :type fixnum)
   (gas-scratch nil :type (or null f32v)))
 
-(defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0))
+(defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0)
+                                                 (metal 1.0) (cast 0.3))
   "Put M on the GPU.  Requires a current context."
   (declare (type mesh m))
   (let ((vao (gl:gen-vertex-array))
@@ -74,35 +77,51 @@
     (%make-scene-part :name (mesh-name m) :vao vao :vbo vbo :ebo ebo
                       :count (length idx) :albedo albedo
                       :gloss (float gloss 1.0f0) :matrix-fn matrix-fn
-                      :mark (float mark 1.0f0))))
+                      :mark (float mark 1.0f0)
+                      :metal (float metal 1.0f0) :cast (float cast 1.0f0))))
 
 (defparameter *materials*
-  ;; name        albedo r g b        gloss
-  '((:crankcase  0.40 0.42 0.45      0.20)
-    (:barrel     0.52 0.54 0.57      0.28)
-    (:head       0.46 0.48 0.52      0.30)
-    (:piston     0.74 0.75 0.78      0.72)
-    (:rod        0.62 0.64 0.68      0.65)
-    (:crank      0.50 0.52 0.56      0.55)
-    (:flywheel   0.33 0.34 0.38      0.40)
-    ;; §5.9's ancillaries.  Still one albedo each — per-part roughness is
-    ;; the second half of M4.1 — but a ceramic insulator and a steel hex
-    ;; are already asking for different numbers, which is the argument.
-    (:plug       0.62 0.63 0.66      0.55)
-    (:exhaust-stub 0.44 0.44 0.46    0.35)
-    (:carburettor  0.50 0.49 0.46    0.30)
-    (:throttle-slide 0.68 0.69 0.72  0.70)
-    (:magneto      0.30 0.30 0.33    0.25))
-  "One entry per part.  Deliberately all grey: the engine is aluminium and
-steel and pretending otherwise would be the first lie the picture told.
-Legibility comes from the rim light in the fragment shader and from the
-section, not from colouring parts to tell them apart.")
+  ;;  name             albedo r g b        rough  metal  cast
+  '((:crankcase        0.44 0.45 0.47      0.86   1.00   1.00)
+    (:barrel           0.50 0.51 0.54      0.78   1.00   0.90)
+    (:head             0.53 0.54 0.57      0.62   1.00   0.65)
+    (:piston           0.72 0.72 0.74      0.34   1.00   0.12)
+    (:rod              0.58 0.59 0.62      0.42   1.00   0.20)
+    (:crank            0.60 0.61 0.65      0.26   1.00   0.05)
+    (:flywheel         0.38 0.38 0.41      0.64   1.00   0.70)
+    (:plug             0.66 0.67 0.70      0.30   1.00   0.05)
+    (:exhaust-stub     0.46 0.44 0.42      0.58   1.00   0.45)
+    (:carburettor      0.52 0.51 0.48      0.52   1.00   0.60)
+    (:throttle-slide   0.78 0.79 0.82      0.10   1.00   0.00)
+    (:magneto          0.26 0.25 0.27      0.74   0.20   0.55))
+  "Albedo, roughness, metalness and *cast fraction* per part.
+
+Still one entry per part rather than a texture, and that is the right
+resolution for a machine whose parts are each made of one thing.  What
+changed at M4.1 is that they are no longer all the same entry.
+
+**Roughness is what separates them**, not colour.  An engine is aluminium
+and steel throughout, so tinting parts to tell them apart would be the lie
+§5.9 warned about; but sand-cast aluminium and a machined crown genuinely
+scatter light differently, and that difference is information the engine
+was already carrying and the picture was throwing away.
+
+**Cast fraction** is the third axis and the one that does most of the
+work.  On an engine the material is largely *where the finish is*: the
+same alloy sand-cast, honed and machined looks like three things.  It
+perturbs the normal with a little value noise, which is what a sand-cast
+surface does to a reflection and what a machined one does not.
+
+Metalness is 1.0 almost everywhere because almost everything here is
+metal.  The magneto is the exception — it is mostly windings and lacquer.")
 
 (defun %material (name)
+  "(values albedo roughness metalness cast)."
   (let ((m (assoc name *materials*)))
     (if m
-        (values (v3 (second m) (third m) (fourth m)) (fifth m))
-        (values (v3 0.6 0.6 0.6) 0.4))))
+        (values (v3 (second m) (third m) (fourth m))
+                (fifth m) (sixth m) (seventh m))
+        (values (v3 0.6 0.6 0.6) 0.5 1.0 0.3))))
 
 (defun setup-gas (s field)
   "The quad the gas is painted on, and the texture it is painted from."
@@ -244,9 +263,9 @@ check next rather than at the one that caused it."
                            (list (make-throttle-slide-mesh e)
                                  #'throttle-slide-matrix 0.0)
                            (list (make-magneto-mesh e) #'static-matrix 0.0))
-                collect (multiple-value-bind (albedo gloss)
+                collect (multiple-value-bind (albedo rough metal cast)
                             (%material (mesh-name mesh))
-                          (upload-mesh mesh albedo gloss fn mark))))
+                          (upload-mesh mesh albedo rough fn mark metal cast))))
     s))
 
 (defun destroy-scene (s)
@@ -319,10 +338,14 @@ engine.  Everything with z greater than it is discarded (§5.3)."
         (%uniform-matrix prog "u_model"
                          (funcall (scene-part-matrix-fn p) e theta throttle))
         (%uniform-v3 prog "u_albedo" (scene-part-albedo p))
-        (let ((loc (gl:get-uniform-location prog "u_gloss")))
+        (let ((loc (gl:get-uniform-location prog "u_rough")))
           (when (>= loc 0) (gl:uniformf loc (scene-part-gloss p))))
         (let ((loc (gl:get-uniform-location prog "u_mark")))
           (when (>= loc 0) (gl:uniformf loc (scene-part-mark p))))
+        (let ((loc (gl:get-uniform-location prog "u_metal")))
+          (when (>= loc 0) (gl:uniformf loc (scene-part-metal p))))
+        (let ((loc (gl:get-uniform-location prog "u_cast")))
+          (when (>= loc 0) (gl:uniformf loc (scene-part-cast p))))
         (gl:bind-vertex-array (scene-part-vao p))
         (%gl:draw-elements :triangles (scene-part-count p)
                            :unsigned-int (cffi:null-pointer)))
