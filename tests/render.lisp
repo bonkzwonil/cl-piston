@@ -908,3 +908,179 @@ scale for every frame after the first."
                  (is (= (pist:ao-target-width a) (car size)))
                  (is (= (pist:ao-target-height a) (cdr size))))))
         (pist:destroy-scene s)))))
+
+;;; --------------------------------------------------------------------
+;;; §6 — the exhaust plume
+;;; --------------------------------------------------------------------
+;;;
+;;; A fluid solver whose only output is a picture is a fluid solver nobody
+;;; can check, so every field here is read back and measured.  The
+;;; headline number is the divergence the projection leaves behind: an
+;;; incompressible solver that does not make its velocity field
+;;; divergence-free is not solving the equations it claims to, and the
+;;; symptom on screen is "the smoke looks a bit odd", which is not a
+;;; symptom anybody can act on.
+
+(defun %plume-mouth (e)
+  (pist:v3 (+ (* 0.92d0 (pist:engine-barrel-radius e))
+              (pist:engine-exhaust-stub-length e))
+           (pist:exhaust-stub-centre e) 0.0d0))
+
+(defun %rms (a)
+  (sqrt (/ (reduce #'+ (map 'list (lambda (x) (* x x)) a)) (length a))))
+
+(defmacro with-plume ((var &key (cells-x 24)) &body body)
+  `(let ((,var (pist:make-fluid :cells-x ,cells-x)))
+     (unwind-protect (progn ,@body)
+       (pist:destroy-fluid ,var))))
+
+(defun %inject-jet (f &key (dt (/ 1.0d0 120)) (speed 25.0d0)
+                           (temperature 900.0d0) (density-rate 40.0d0))
+  (let ((e pist:*engine*))
+    (pist:fluid-inject f dt :mouth (%plume-mouth e) :axis (pist:v3 1 0 0)
+                            :radius (* 0.5d0 (pist:engine-exhaust-stub-bore e))
+                            :speed speed :density-rate density-rate
+                            :temperature temperature)))
+
+(defun %density-centroid (f)
+  "(values x y z) in cells, weighted by smoke density, or NIL if empty."
+  (let ((d (pist:fluid-read f :density))
+        (sx 0.0d0) (sy 0.0d0) (sz 0.0d0) (sw 0.0d0))
+    (dotimes (z (pist:fluid-nz f))
+      (dotimes (y (pist:fluid-ny f))
+        (dotimes (x (pist:fluid-nx f))
+          (let ((w (aref d (pist:fluid-cell-index f x y z))))
+            (incf sx (* w x)) (incf sy (* w y)) (incf sz (* w z))
+            (incf sw w)))))
+    (when (> sw 1.0d-6)
+      (values (/ sx sw) (/ sy sw) (/ sz sw)))))
+
+(test the-plume-grid-has-cubic-cells
+  "Every gradient in every kernel divides by *one* cell size.  A grid
+whose cells are not cubes makes each of them wrong by a different factor
+per axis, and the result still looks like a plume — so the resolution is
+given on one axis only and the other two are derived."
+  (let* ((e pist:*engine*))
+    (dolist (nx '(16 24 40 72))
+      (destructuring-bind (gx gy gz) (pist:fluid-grid-for e nx)
+        (multiple-value-bind (origin size) (pist:fluid-domain e)
+          (declare (ignore origin))
+          (let ((hx (/ (pist:v3x size) gx))
+                (hy (/ (pist:v3y size) gy))
+                (hz (/ (pist:v3z size) gz)))
+            ;; The bound is not a taste in tolerances.  The cell count on
+            ;; an axis is a rounding of length/h, so it is off by at most
+            ;; half a cell, and the cell size that results is off by at
+            ;; most that half spread over the whole axis: 0.5/n relative.
+            ;; A flat percentage would pass at high resolution and fail at
+            ;; low for a grid that is as cubic as an integer count allows.
+            (is (< (abs (- hy hx)) (* (/ 0.5 gy) hx 1.05))
+                "at nx=~d the cell is ~,4f tall against ~,4f wide (n=~d)"
+                nx hy hx gy)
+            (is (< (abs (- hz hx)) (* (/ 0.5 gz) hx 1.05))
+                "at nx=~d the cell is ~,4f deep against ~,4f wide (n=~d)"
+                nx hz hx gz)))))))
+
+(test still-air-stays-still
+  "Nothing injected, so nothing may happen.  This is the test that fails
+when a field is left uninitialised — the obstacle grid was, once, and the
+symptom was random no-slip cells scattered through the domain that
+differed on every run."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f)
+      (dotimes (i 5) (pist:fluid-step f (/ 1.0d0 120)))
+      (let ((v (pist:fluid-read f :velocity))
+            (d (pist:fluid-read f :density))
+            (tt (pist:fluid-read f :temperature)))
+        (is (< (reduce #'max (map 'list #'abs v)) 1.0d-3)
+            "still air acquired a velocity of ~,4f m/s"
+            (reduce #'max (map 'list #'abs v)))
+        (is (< (reduce #'max d) 1.0d-3) "smoke appeared from nowhere")
+        (is (< (abs (- (reduce #'min tt) pist:*fluid-ambient-temperature*)) 1.0)
+            "air cooled below ambient on its own")
+        (is (< (abs (- (reduce #'max tt) pist:*fluid-ambient-temperature*)) 1.0)
+            "air warmed above ambient on its own")))))
+
+(test the-projection-removes-the-divergence
+  "§6.1's whole reason for existing.  A jet is injected, which leaves a
+field full of sources, and the projection has to take them out.
+
+Measured rather than assumed, because the failure is silent: the first
+version of this solver put all three velocity components at the cell
+centre, which makes the divergence and gradient operators inconsistent
+with the Laplacian the Jacobi sweeps solve.  It converged beautifully to
+the answer to the wrong question, and the plume still looked like a
+plume."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f)
+      (%inject-jet f)
+      (pist:fluid-max-divergence f)
+      (let ((before (%rms (pist:fluid-read f :divergence))))
+        (pist:fluid-project f (/ 1.0d0 120))
+        (pist:fluid-max-divergence f)
+        (let ((after (%rms (pist:fluid-read f :divergence))))
+          (is (> before 1.0) "the injection did not make any divergence (~,3f)" before)
+          (is (< after (/ before 50))
+              "projection only cut rms divergence from ~,3f to ~,3f — ~
+               under 50x means the operators do not agree" before after))))))
+
+(test more-sweeps-remove-more-divergence
+  "The signature that separates a converging solver from a broken one.
+With inconsistent operators the residual is the same after twenty sweeps
+and after five hundred; with consistent ones it falls."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (let (coarse fine)
+      (with-plume (f)
+        (%inject-jet f)
+        (pist:fluid-project f (/ 1.0d0 120) :iterations 10)
+        (pist:fluid-max-divergence f)
+        (setf coarse (%rms (pist:fluid-read f :divergence))))
+      (with-plume (f)
+        (%inject-jet f)
+        (pist:fluid-project f (/ 1.0d0 120) :iterations 80)
+        (pist:fluid-max-divergence f)
+        (setf fine (%rms (pist:fluid-read f :divergence))))
+      (is (< fine (* 0.5 coarse))
+          "80 sweeps (~,3f) did not beat 10 (~,3f)" fine coarse))))
+
+(test a-jet-carries-its-smoke-downstream
+  "The exhaust leaves along +x, so the smoke has to as well.  Catches a
+sign error in the advection trace, and the half-cell offset in the
+staggered sampler — both of which move the plume in a direction nobody
+asked for."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f)
+      (let ((mouth-x (/ (- (pist:v3x (%plume-mouth pist:*engine*))
+                           (pist:v3x (pist:fluid-origin f)))
+                        (pist:fluid-h f))))
+        (dotimes (i 20)
+          (%inject-jet f)
+          (pist:fluid-step f (/ 1.0d0 120)))
+        (multiple-value-bind (cx) (%density-centroid f)
+          (is-true cx "no smoke in the domain at all")
+          (when cx
+            (is (> cx (+ mouth-x 1.0))
+                "smoke centroid at x=~,1f cells is not downstream of the ~
+                 mouth at x=~,1f" cx mouth-x)))))))
+
+(test hot-gas-rises
+  "§6.3's third consequence: buoyancy reads the gas temperature, which is
+a model output.  Injected with no jet velocity at all, so the only thing
+that can move it is the temperature difference."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f)
+      (let (y-cold y-hot)
+        (dotimes (i 24)
+          (%inject-jet f :speed 0.0d0 :temperature 300.0d0)
+          (pist:fluid-step f (/ 1.0d0 60)))
+        (setf y-cold (nth-value 1 (%density-centroid f)))
+        (pist:fluid-reset f)
+        (dotimes (i 24)
+          (%inject-jet f :speed 0.0d0 :temperature 1100.0d0)
+          (pist:fluid-step f (/ 1.0d0 60)))
+        (setf y-hot (nth-value 1 (%density-centroid f)))
+        (is-true (and y-cold y-hot) "no smoke to weigh")
+        (when (and y-cold y-hot)
+          (is (> y-hot y-cold)
+              "hot gas (~,2f) did not end up above cold gas (~,2f)"
+              y-hot y-cold))))))

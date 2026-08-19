@@ -162,6 +162,13 @@
    #:setup-gas #:upload-charge #:draw-gas
    #:render-engine-png #:*materials* #:render-gallery #:*gallery-directory* #:headless-frame
    #:draw-poster #:render-poster
+   ;; render/fluid — §6's exhaust plume
+   #:fluid #:make-fluid #:destroy-fluid #:fluid-step #:fluid-project
+   #:fluid-inject #:fluid-reset #:fluid-read #:fluid-cell-index
+   #:fluid-max-divergence #:fluid-domain #:fluid-grid-for
+   #:fluid-nx #:fluid-ny #:fluid-nz #:fluid-h #:fluid-origin
+   #:fluid-clear-solid #:*fluid-cells-x* #:*fluid-ambient-temperature*
+   #:*fluid-jacobi-iterations* #:*fluid-buoyancy* #:*fluid-confinement*
    ;; render/ao — screen-space ambient occlusion (§5.9)
    #:*ambient-occlusion* #:*ao-radius* #:ao-target #:ao-target-width
    #:ao-target-height #:make-ao-target #:destroy-ao-target #:scene-ao
