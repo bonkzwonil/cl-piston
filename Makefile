@@ -50,8 +50,10 @@ TONE_WAV  ?= out/m0-tone.wav
 export CL_SOURCE_REGISTRY := $(CURDIR):
 
 .PHONY: all test test-audio test-render test-render-mesa test-render-ci \
-        test-render-bare test-all smoke smoke-mesa listen sound-gallery \
-        live gallery repl clean
+        test-render-bare test-all test-app test-app-bare \
+        smoke smoke-mesa listen sound-gallery \
+        live gallery repl clean \
+        binary binary-bare appimage appimage-bare dist-clean
 
 all: test
 
@@ -67,6 +69,22 @@ test-audio:
 	$(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/audio-test :silent t)' \
 	  --eval '(uiop:quit (if (fiveam:run! (quote cl-piston/audio-test::audio)) 0 1))'
+
+## test-app — the shipped binary's command line: argv, usage, exit codes.
+## Needs GLFW on the loader path, because cl-glfw3 opens it when it is
+## *loaded* — but opens no window and needs no GPU.
+test-app:
+	$(WIN) sh -c 'LD_LIBRARY_PATH=$$GUIX_ENVIRONMENT/lib exec $(SBCL) \
+	  --non-interactive \
+	  --eval "(ql:quickload :cl-piston/app-test :silent t)" \
+	  --eval "(uiop:quit (if (fiveam:run! (quote cl-piston/app-test::app)) 0 1))"'
+
+## test-app-bare — the same, with no guix shell.  What CI runs, where
+## libglfw3 is an ordinary system package.
+test-app-bare:
+	$(SBCL) --non-interactive \
+	  --eval '(ql:quickload :cl-piston/app-test :silent t)' \
+	  --eval '(uiop:quit (if (fiveam:run! (quote cl-piston/app-test::app)) 0 1))'
 
 ## test-render — renderer suite under the GPU shell.  This is the one
 ## that actually verifies rendering on the hardware.

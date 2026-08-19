@@ -201,10 +201,17 @@ two-stroke and useless to watch.")
           (/ (state-imep e s) 1d5) *live-speed* *live-paused*))
 
 (defun run-live (&key (engine *engine*) (width 1100) (height 820)
-                      (title "cl-piston"))
+                      (title "cl-piston") rpm throttle muted (sound t))
   "Open a window on ENGINE and run it.
 
-Returns the engine state, so a session can keep poking at it afterwards."
+Returns the engine state, so a session can keep poking at it afterwards.
+
+RPM, THROTTLE, MUTED and SOUND only set the state the keys would
+otherwise have to set by hand.  They exist for the command line of the
+shipped binary — see src/app/main.lisp — and every one of them is
+reachable from the keyboard once the window is open, which is the
+property that keeps this from becoming a second way to drive the
+program."
   (glfw:with-init-window (:title title :width width :height height
                           :context-version-major 4
                           :context-version-minor 5
@@ -229,12 +236,17 @@ Returns the engine state, so a session can keep poking at it afterwards."
     (glfw:set-mouse-button-callback 'live-mouse)
     (glfw:set-cursor-position-callback 'live-cursor)
     (setf *live-sound* (make-engine-sound :capacity 96000)
-          *live-audio* (start-live-audio)
-          *live-muted* nil)
+          ;; SOUND nil does not open a device at all, which is not the
+          ;; same as MUTED: a muted engine is still being synthesised and
+          ;; unmutes instantly, and --no-sound is for a machine where
+          ;; opening the device is the thing going wrong.
+          *live-audio* (when sound (start-live-audio))
+          *live-muted* (and muted t))
     (format t "~&sound: ~:[no backend, running silent~;~:*~(~a~)~]~%"
             (and *live-audio* (audio-sink-backend (live-audio-sink *live-audio*))))
+    (when throttle (setf *live-throttle* (float throttle 1.0d0)))
     (setf *live-engine* engine
-          *live-state* (make-state :engine engine)
+          *live-state* (make-state :engine engine :rpm rpm)
           *live-camera* (frame-engine-camera engine :width width :height height)
           *live-scene* (make-engine-scene engine)
           *live-hud* (make-hud)
@@ -353,6 +365,7 @@ Returns the engine state, so a session can keep poking at it afterwards."
       (setf *live-scene* nil *live-hud* nil)))
   *live-state*)
 
-(defun live-demo (&key (width 1100) (height 820))
+(defun live-demo (&key (width 1100) (height 820) rpm throttle muted (sound t))
   "Open the window on the default engine.  This is what `make live` runs."
-  (run-live :engine *engine* :width width :height height))
+  (run-live :engine *engine* :width width :height height
+            :rpm rpm :throttle throttle :muted muted :sound sound))

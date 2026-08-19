@@ -86,6 +86,32 @@
   :pathname "src/live"
   :components ((:file "window")))
 
+(defsystem "cl-piston/app"
+  :description "The shipped program: argv, usage, exit codes (see docs/shipping.md)."
+  ;; The only system that knows a *program* exists.  Everything below it
+  ;; is a library and stays one: nothing in cl-piston/live may depend on
+  ;; this, or the window could no longer be opened from a REPL without
+  ;; dragging a command-line parser in with it.
+  :depends-on ("cl-piston/live")
+  :serial t
+  :pathname "src/app"
+  :components ((:file "main")))
+
+(defsystem "cl-piston/app-test"
+  :description "The shipped binary's command line.  Needs GLFW to load, no GPU."
+  ;; Its own system rather than part of cl-piston/test, because
+  ;; cl-piston/app reaches cl-piston/live and cl-glfw3 opens libglfw when
+  ;; it is *loaded*.  The core suite must stay runnable on a machine with
+  ;; no graphics stack at all, and a test file that quietly imposed one
+  ;; would take that away from it.
+  :depends-on ("cl-piston/app" "fiveam")
+  :serial t
+  :pathname "tests"
+  :components ((:file "app"))
+  :perform (test-op (o c)
+             (symbol-call :fiveam :run!
+                          (find-symbol (string :app) :cl-piston/app-test))))
+
 (defsystem "cl-piston/test"
   :description "Test suite for the cl-piston core.  No GPU, no sound card."
   :depends-on ("cl-piston" "fiveam")
