@@ -50,8 +50,10 @@ TONE_WAV  ?= out/m0-tone.wav
 export CL_SOURCE_REGISTRY := $(CURDIR):
 
 .PHONY: all test test-audio test-render test-render-mesa test-render-ci \
-        test-render-bare test-all smoke smoke-mesa listen sound-gallery \
-        live gallery repl clean
+        test-render-bare test-all test-app test-app-bare \
+        smoke smoke-mesa listen sound-gallery \
+        live gallery repl clean \
+        binary binary-bare appimage appimage-bare icon dist-clean
 
 all: test
 
@@ -67,6 +69,22 @@ test-audio:
 	$(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/audio-test :silent t)' \
 	  --eval '(uiop:quit (if (fiveam:run! (quote cl-piston/audio-test::audio)) 0 1))'
+
+## test-app — the shipped binary's command line: argv, usage, exit codes.
+## Needs GLFW on the loader path, because cl-glfw3 opens it when it is
+## *loaded* — but opens no window and needs no GPU.
+test-app:
+	$(WIN) sh -c 'LD_LIBRARY_PATH=$$GUIX_ENVIRONMENT/lib exec $(SBCL) \
+	  --non-interactive \
+	  --eval "(ql:quickload :cl-piston/app-test :silent t)" \
+	  --eval "(uiop:quit (if (fiveam:run! (quote cl-piston/app-test::app)) 0 1))"'
+
+## test-app-bare — the same, with no guix shell.  What CI runs, where
+## libglfw3 is an ordinary system package.
+test-app-bare:
+	$(SBCL) --non-interactive \
+	  --eval '(ql:quickload :cl-piston/app-test :silent t)' \
+	  --eval '(uiop:quit (if (fiveam:run! (quote cl-piston/app-test::app)) 0 1))'
 
 ## test-render — renderer suite under the GPU shell.  This is the one
 ## that actually verifies rendering on the hardware.
@@ -184,6 +202,61 @@ gallery:
 	          "$${f%.png}.jpg" || exit 1; done'
 	rm -f docs/images/*.png
 	@ls -la docs/images/
+
+## --------------------------------------------------------------------
+## Shipping (docs/shipping.md)
+## --------------------------------------------------------------------
+##
+## `binary` saves an executable; `appimage` wraps it for Linux.  Neither
+## is part of `make all` — a release is a deliberate act and not something
+## every build should be doing.
+
+BINARY ?= out/cl-piston
+
+## binary — save out/cl-piston (out/cl-piston.exe on Windows).
+##
+## Under the same guix shell the live window uses, so GLFW is findable
+## while the image is being built.  The image is unhooked from this
+## profile before it is saved, so the binary it produces is not tied to
+## it — see the long comment in scripts/build-binary.lisp.
+##
+##   CL_PISTON_COMPRESS=1 make binary    smaller core, slower start
+##   CL_PISTON_VERSION=1.0.0-rc1 make binary
+binary:
+	$(WIN) sh -c 'LD_LIBRARY_PATH=$$GUIX_ENVIRONMENT/lib exec \
+	  sbcl --dynamic-space-size $(HEAP) \
+	    --script scripts/build-binary.lisp $(BINARY)'
+
+## binary-bare — the same save with no guix shell around it, for a
+## distribution where GLFW is an ordinary system package.  This is what
+## CI runs.
+binary-bare:
+	sbcl --dynamic-space-size $(HEAP) \
+	  --script scripts/build-binary.lisp $(BINARY)
+
+## appimage — dist/cl-piston-<version>-x86_64.AppImage.
+##
+## Builds the binary first.  Note that an AppImage built *here* is built
+## against this machine's glibc and this machine's ELF interpreter, and
+## the script warns when the latter is not a standard path.  Release
+## builds come from CI, on the oldest Ubuntu supported: glibc is forward-
+## compatible and not backward-compatible, so a binary runs on a newer one
+## than it was built against and never on an older one.
+appimage: binary
+	packaging/build-appimage.sh
+
+appimage-bare: binary-bare
+	packaging/build-appimage.sh
+
+## icon — packaging/cl-piston.png, the desktop icon, rendered from the
+## model like every other picture here.  Committed, because packaging must
+## not need a GPU; regenerate it when the engine's proportions change.
+icon:
+	$(GPU) sbcl --dynamic-space-size $(HEAP) \
+	  --script scripts/build-icon.lisp
+
+dist-clean:
+	rm -rf dist
 
 repl:
 	sbcl --dynamic-space-size $(HEAP) \

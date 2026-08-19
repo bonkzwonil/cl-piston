@@ -299,6 +299,11 @@ make gallery        # regenerate docs/images/ from the model
 make live           # the window: orbit, section, drive it by hand
 make tone           # synthesise, write out/m0-tone.wav, and play it
 make sound-gallery  # the same, without making a noise
+
+make test-app       # the shipped binary's command line — no window
+make binary         # out/cl-piston, a standalone executable
+make appimage       # dist/cl-piston-<version>-x86_64.AppImage
+make icon           # regenerate the desktop icon from the model
 ```
 
 On Guix the GPU targets wrap themselves in `guix shell nvda@580 --`, because
@@ -328,6 +333,44 @@ the renderer works on the hardware.
 implementations in one process — see `src/render/preload.lisp`, which exists
 to prevent it, and check `(gl:get-string :version)` first. Nothing errors when
 this happens, which is what makes it worth a file of its own.
+
+## Getting a build
+
+Releases carry two standalone artefacts, and neither needs SBCL, Quicklisp
+or a checkout:
+
+| | |
+|---|---|
+| **Linux** | `cl-piston-<version>-x86_64.AppImage` — `chmod +x` and run |
+| **Windows** | `cl-piston-<version>-windows-x86_64.zip` — unpack and run |
+
+```sh
+cl-piston --help      # the options, and the keys the window responds to
+cl-piston --check     # what this machine offers: graphics, audio
+```
+
+Both want a graphics driver with OpenGL 4.5, which is any GPU driver of the
+last decade. Sound is optional and its absence costs the sound and nothing
+else — PulseAudio or ALSA on Linux, winmm on Windows.
+
+The boundary is the interesting part, and `docs/shipping.md` argues it in
+full. In short: **GLFW is bundled** because it is not installed on a stock
+Ubuntu desktop and "install libglfw3 first" is not a way to hand somebody an
+engine to look at. **OpenGL never is**, on either platform — it belongs to
+the graphics driver, it has to match the kernel module actually loaded, and a
+second GL implementation in the process is exactly the trap
+`src/render/preload.lisp` exists to prevent. **The audio libraries never
+are** either, for a related reason: they are clients of a daemon already
+running on the user's machine.
+
+There is no data directory in either package. The engine is generated from
+`src/engine/params.lisp` and the meshes from the engine, so the package is
+the executable and its one library — which is one thing here that is simpler
+than in antsim, where the same design ships a folder of scenario files and
+needs a search path with three answers.
+
+A release is a tag, and the version in `cl-piston.asd` is the single source
+of truth: both release workflows refuse a tag that disagrees with it.
 
 ## Standing on antsim
 

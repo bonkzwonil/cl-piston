@@ -977,3 +977,109 @@ the whole surface. Rotating the set by one of four offsets on a 2×2 pixel grid
 turns the spokes into a dither, and four bilinear taps when the main shader
 reads the buffer average exactly those four rotations back out. No blur pass,
 no second buffer — the dither and the filter were designed as one thing.
+
+### A binary that dies before it reaches a line of your program
+
+Everything up to here has been a library, and a library is loaded by somebody
+who has already got SBCL working. A shipped binary is not, and the difference
+turns out to be almost entirely about foreign libraries.
+
+SBCL saves an image by writing out the memory of a running process. That memory
+includes a list of every shared object the process opened, and on startup it
+reopens each one **by the path it was opened with** — inside `REINIT`, before
+the toplevel runs, before any hook of ours could have an opinion. The image
+built here had recorded `/gnu/store/…-mesa-26.0.2/lib/libGL.so.1`, which no
+user has.
+
+The absolute paths are the obvious problem. The *soname* is the interesting
+one. `libglfw.so.3` resolves through the loader, which sounds fine and is fine
+right up until a machine has no GLFW — and then `cl-piston --version` dies in
+`REINIT` with a backtrace about a shared object, having never reached a line of
+cl-piston. Printing a version number should not require a window toolkit.
+
+So the build closes all of them and the image reopens them by name on the
+machine actually running. By name is also the only form that re-resolves
+through the loader, which is what lets an AppImage's bundled copy win via
+`LD_LIBRARY_PATH` — one mechanism doing two jobs. And a failure to reopen is
+*recorded* rather than signalled, so `--version` and `--check` keep working on a
+machine with no graphics at all, which is exactly the machine whose owner needs
+them.
+
+Verified rather than assumed: the bare binary on this box reports GLFW MISSING,
+because there is no system GLFW here, and the same binary inside the AppImage
+reports it ok. That difference is the whole mechanism, in two lines of output.
+
+### The one thing no LD_LIBRARY_PATH can rescue
+
+`make appimage` on this machine produces a file that runs here and nowhere
+else, and it took a moment to see why, because everything about it looks right.
+
+The ELF interpreter is named in the executable's header and the *kernel* reads
+it, before the process exists. A binary built under a Guix profile names
+`/gnu/store/…/ld-linux-x86-64.so.2`. There is no environment variable, no
+`AppRun`, no packaging trick that can help: the machine either has that exact
+path or the file does not start, and every Ubuntu desktop this is aimed at does
+not.
+
+It is an easy mistake and a silent one — the AppImage builds perfectly, and
+fails on the first machine that is not this one. So the packaging script checks
+it and says so loudly, via `ldd` rather than `readelf` because binutils is not
+guaranteed to be installed and glibc's loader always is, and it prints its own
+path.
+
+### Two validators that wanted different filenames
+
+A small one, recorded because the resolution is the sort of thing that looks
+arbitrary six months later. `appstreamcli` rejects an AppStream metainfo file
+whose filename and component id disagree. `appimagetool` looks for one named
+after the `.desktop` file. Satisfying either broke the other.
+
+Naming the `.desktop` file after the component id too — which is the modern
+desktop convention anyway — makes all three agree. `Exec=` and `Icon=` stay the
+short name, because those are what the user types and what the icon file is
+called, and they are not the id.
+
+### Shipping the sound to a platform that has neither backend
+
+Windows has no PulseAudio and no ALSA, so the Windows package would have been a
+silent build of a project whose stated premise is that the sound is the result
+of a simulation. That is a gap large enough to misrepresent what the program
+is, so waveOut went in — winmm, which is part of Windows and needs no bundling
+and no installer.
+
+waveOut rather than WASAPI, and the reason is proportion: WASAPI is a set of
+COM interfaces, which through CFFI means hand-writing vtables, and what is
+being played is one mono 16-bit stream at a fixed rate. That is the case the
+older API handles without complaint.
+
+The honest part is that it is **not verified on hardware** — there is no
+Windows here. What made it worth writing anyway is that the failure mode most
+likely to bite is also the one that *is* testable from Linux: both
+`waveOutPrepareHeader` and `waveOutWrite` are handed `sizeof(WAVEHDR)` and both
+reject a wrong one, and CFFI computes that size identically under the SysV and
+Windows x86-64 ABIs because every field is naturally aligned in both. So
+`WAVEFORMATEX` at 20 bytes and `WAVEHDR` at 48 are asserted here, and a field
+added or reordered breaks a test on this machine rather than a release nobody
+can debug.
+
+The dispatch is a runtime `uiop:os-windows-p` test rather than a read-time
+feature, for the same reason: code behind a reader conditional is never
+compiled on the machine it is written on, and rots unseen.
+
+### A cache that only breaks on the second run
+
+Inherited from antsim, and worth restating because the *shape* of the bug is
+the lesson. The CI step that installs Quicklisp was skipped on a cache hit. But
+`ql:add-to-init-file` writes `~/.sbclrc`, and `~/.sbclrc` is not inside the
+cached directory. So a cache miss installs Quicklisp and wires it up, and a
+cache hit restores `~/quicklisp` while leaving SBCL with no idea it is there —
+and every later step dies with "Package QL does not exist".
+
+That failure cannot happen on the first run of a new cache key and is certain
+on the second. A bug that is invisible exactly when you are looking at it, and
+appears when you are not, is the worst shape available; antsim paid for this
+one with a release build.
+
+The fix is not a better condition. It is making the step idempotent and
+unconditional, which demotes the cache to what it should always have been: an
+optimisation for the download, and never something correctness depends on.

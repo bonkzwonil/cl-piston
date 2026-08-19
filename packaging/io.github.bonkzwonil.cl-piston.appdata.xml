@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  AppStream metadata.  appimagetool warns without it, and the warning is
+  a real gap rather than a formality: this is what a software centre
+  reads to decide what the AppImage is, and an AppImage with none shows
+  up as a filename.
+-->
+<component type="desktop-application">
+  <!--
+    The id is reverse-DNS of the project's own URL, and the file is named
+    after it: appstreamcli rejects a metainfo file whose name and id
+    disagree, which is how this file got its name.
+  -->
+  <id>io.github.bonkzwonil.cl-piston</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>cl-piston</name>
+  <summary>A simulated two-stroke engine you can watch, start and rev</summary>
+
+  <description>
+    <p>
+      A single-cylinder, piston-ported, loop-scavenged two-stroke — the
+      scooter and chainsaw engine — simulated rather than animated. The
+      crank-slider, the port timing, the gas exchange, the combustion and
+      the sound are all computed, and the picture is generated from the
+      same numbers the physics uses.
+    </p>
+    <p>
+      Filling-and-emptying thermodynamics over two open control volumes,
+      Wiebe heat release, Woschni wall heat transfer, compressible orifice
+      flow through ports whose open area is where the piston crown
+      actually is, and Benson-Brandham scavenging. The engine starts
+      stopped: hold the kick key with the throttle cracked and it fires,
+      or it does not and friction wins.
+    </p>
+    <p>
+      The sound is radiated from the port mass flows rather than sampled,
+      so it changes with the throttle because the engine does.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.bonkzwonil.cl-piston.desktop</launchable>
+  <categories>
+    <category>Science</category>
+    <category>Physics</category>
+    <category>Education</category>
+  </categories>
+
+  <url type="homepage">https://github.com/bonkzwonil/cl-piston</url>
+  <developer id="io.github.bonkzwonil">
+    <name>bonk</name>
+  </developer>
+
+  <content_rating type="oars-1.1"/>
+
+  <requires>
+    <!-- A 4.5 core context.  Any GPU driver of the last decade. -->
+    <display_length compare="ge">768</display_length>
+  </requires>
+</component>

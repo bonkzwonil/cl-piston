@@ -15,3 +15,4 @@
 # only the JPEGs are committed.  A stray PNG here means the render step
 # was run on its own.
 /docs/images/*.png
+/dist/

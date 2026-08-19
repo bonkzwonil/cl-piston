@@ -170,6 +170,12 @@
    #:hud-bar #:hud-draw #:hud-panel #:hud-panel-size
    #:build-font #:*font-3x5*
    #:draw-engine-hud #:engine-hud-rows #:port-readout #:*engine-keys*
+   ;; app/main — the shipped program (system cl-piston/app)
+   #:main #:*version* #:*program-name* #:usage #:parse-command-line
+   #:cli #:cli-action #:cli-width #:cli-height #:cli-rpm #:cli-throttle
+   #:cli-quality #:cli-muted #:cli-sound #:usage-error
+   #:image-restart-init #:*reopen-libraries* #:*missing-libraries*
+   #:print-check
    ;; live/window — the interactive view (§8), system cl-piston/live
    #:run-live #:live-demo #:*live-speed* #:*live-paused* #:*live-section*
 

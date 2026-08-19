@@ -9,7 +9,14 @@
 (defsystem "cl-piston"
   :description "A two-stroke piston engine, simulated — numeric core."
   :author "Mathias Menzel-Nielsen"
-  :version "0.2.0"                      ; milestone M1 — kinematics and dynamics
+  ;; The single source of truth for the version.  The build script stamps
+  ;; it into the binary, both packaging scripts name their output from it,
+  ;; and both release workflows refuse a tag that disagrees with it — so
+  ;; this line is the one place it is written down.  See docs/shipping.md.
+  ;;
+  ;; 0.6.0: M0-M5 and M4.1 done, M6 the plume next.  Pre-1.0 because §9's
+  ;; milestone list is not finished, not because anything here is unsound.
+  :version "0.6.0"
   :depends-on ()                        ; the core stays dependency-free
   :serial t
   :pathname "src"
@@ -85,6 +92,32 @@
   :serial t
   :pathname "src/live"
   :components ((:file "window")))
+
+(defsystem "cl-piston/app"
+  :description "The shipped program: argv, usage, exit codes (see docs/shipping.md)."
+  ;; The only system that knows a *program* exists.  Everything below it
+  ;; is a library and stays one: nothing in cl-piston/live may depend on
+  ;; this, or the window could no longer be opened from a REPL without
+  ;; dragging a command-line parser in with it.
+  :depends-on ("cl-piston/live")
+  :serial t
+  :pathname "src/app"
+  :components ((:file "main")))
+
+(defsystem "cl-piston/app-test"
+  :description "The shipped binary's command line.  Needs GLFW to load, no GPU."
+  ;; Its own system rather than part of cl-piston/test, because
+  ;; cl-piston/app reaches cl-piston/live and cl-glfw3 opens libglfw when
+  ;; it is *loaded*.  The core suite must stay runnable on a machine with
+  ;; no graphics stack at all, and a test file that quietly imposed one
+  ;; would take that away from it.
+  :depends-on ("cl-piston/app" "fiveam")
+  :serial t
+  :pathname "tests"
+  :components ((:file "app"))
+  :perform (test-op (o c)
+             (symbol-call :fiveam :run!
+                          (find-symbol (string :app) :cl-piston/app-test))))
 
 (defsystem "cl-piston/test"
   :description "Test suite for the cl-piston core.  No GPU, no sound card."

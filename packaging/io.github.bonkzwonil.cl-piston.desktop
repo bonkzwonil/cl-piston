@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=cl-piston
+GenericName=Two-Stroke Engine Simulation
+Comment=A simulated two-stroke engine you can watch, start and rev
+Exec=cl-piston
+Icon=cl-piston
+Categories=Science;Physics;Education;
+Keywords=simulation;engine;two-stroke;thermodynamics;combustion;
+Terminal=false
