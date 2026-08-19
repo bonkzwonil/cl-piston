@@ -246,9 +246,40 @@ so it can be wrong about *where* the gas is and can never be wrong about how
 much there is or what it is made of. A test asserts that to a part in a
 million.
 
-Next: **M4.1**, the ancillaries and the materials — the in-cylinder charge field, the flame kernel
-at the plug, and volume rendering. The first time you can watch the charge
-short-circuit straight out of the exhaust.
+**M4.1 — the ancillaries, and what things are made of. ✅ done.** A spark plug
+whose gap is where the flame kernel starts, a magneto on the flywheel, the
+exhaust stub M9's pipe will bolt to, and a carburettor with a slide that the
+throttle visibly moves. All five come out of the same parameter block as
+everything else — and one of them changed it, because putting a real plug into
+an 8 mm head put the electrode 4 mm below the crown at top dead centre. The
+head thickness is now derived from where the electrode has to end up.
+
+Parts also stopped being interchangeable grey. Each carries a roughness, a
+metalness and a cast fraction, lit through a GGX specular term, so sand-cast
+aluminium, machined aluminium, forged piston alloy, hardened steel, ceramic and
+copper read as different substances.
+
+| with ambient occlusion | without |
+|---|---|
+| ![](docs/images/50-with-occlusion.jpg) | ![](docs/images/51-without-occlusion.jpg) |
+
+The same geometry, twice. On the right the crankcase is a flat grey slab with a
+rod painted on it; on the left the barrel stands on the case, the fins separate
+from each other, and the rod is in front of the flywheel rather than drawn on
+it. Occlusion multiplies the ambient terms only — a crevice is dark because
+less of the sky reaches it, not because the key light stopped working, and
+applying it to the key light would dim the flame's own glow.
+
+It is not the hemisphere kernel the textbooks describe, which needs a buffer of
+surface normals this scene had no other use for. It samples depth in *opposite
+pairs* instead: on a flat face tilted away from the camera one side is nearer
+by as much as the other is farther, so the pair cancels, and only a point with
+both sides coming towards it is genuinely in a valley. One extra texture fetch
+in place of a G-buffer, and 0.1 ms per frame at 1280×800.
+
+Next: **M6**, the exhaust plume — a velocity field over the air *outside* the
+engine, so what leaves the stub rises, spreads and drifts as smoke rather than
+disappearing at the flange.
 
 ## Running it
 

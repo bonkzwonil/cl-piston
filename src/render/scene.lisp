@@ -548,6 +548,23 @@ building the renderer before the thermodynamics."
                                       :width width :height height
                                       :section section)
               (format t "~&~a  ~a~%" (namestring path) caption))))
+        ;; §5.9's occlusion, shown the only way it can honestly be shown:
+        ;; the same frame twice.  On its own the effect reads as "the
+        ;; render got slightly darker"; against its own control it is the
+        ;; difference between a crankcase with an inside and a flat grey
+        ;; slab with a rod painted on it.
+        (dolist (shot '(("50-with-occlusion" t
+                         "the barrel stands on the case, the fins separate")
+                        ("51-without-occlusion" nil
+                         "the same frame, and the same geometry, flat")))
+          (destructuring-bind (name on caption) shot
+            (let ((*ambient-occlusion* on)
+                  (path (merge-pathnames (format nil "~a.png" name) directory)))
+              (render-engine-png path :engine engine :theta 1.9d0
+                                      :width width :height height
+                                      :section 0.0d0)
+              (format t "~&~a  ~a~%" (namestring path) caption))))
+
         ;; The gas (§5.4).  Four moments, chosen because each is one of
         ;; §5.4's promises: the blowdown pulse leaving while the transfers
         ;; are still shut, the loop carrying fresh charge up the far wall,
