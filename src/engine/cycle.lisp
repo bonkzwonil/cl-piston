@@ -1,9 +1,10 @@
-;;;; engine/cycle.lisp — the equation of motion, and the step (§3.9).
+;;;; engine/cycle.lisp — the state, the derivative, and the step (§3.4, §3.9).
 ;;;;
-;;;; At M1 this is the mechanism alone: inertia, friction, an applied load,
-;;;; and a gas force that is computed properly but handed equal pressures
-;;;; on both sides of the piston, so it comes out zero.  M3 fills the two
-;;;; pressures in and nothing else here changes.
+;;;; This is where the pieces meet: engine/geom gives volumes and port
+;;;; areas, engine/gas gives properties and flows, engine/ignition decides
+;;;; whether there is a spark, engine/scavenge decides what leaves the
+;;;; exhaust — and this file assembles them into two open control volumes
+;;;; and integrates.
 ;;;;
 ;;;; ---------------------------------------------------------------------
 ;;;; Time is the integration variable, and the step is bounded in crank
@@ -12,262 +13,643 @@
 ;;;;
 ;;;; §3.4 wants steps of fixed *crank angle*, because the stiff part of the
 ;;;; problem — the pressure rise near TDC — is stiff in crank angle and
-;;;; stays exactly as stiff at 1000 rpm as at 8000.  That argument is
-;;;; right, and it is about the thermodynamics.
+;;;; stays exactly as stiff at 1000 rpm as at 8000.  That argument is right.
 ;;;;
-;;;; The dynamics cannot be integrated that way.  Rewriting the equation of
-;;;; motion with θ as the independent variable gives
+;;;; The dynamics cannot be integrated that way.  With θ as the independent
+;;;; variable the equation of motion divides by ω, and ω is exactly zero in
+;;;; the two situations this project is *about*: an engine standing still
+;;;; waiting to be kicked, and an engine stalling under load.
 ;;;;
-;;;;     dω/dθ = (τ − ½·J'(θ)·ω²) / (J(θ)·ω)
+;;;; So the state advances in time, with dt = min(dt_max, Δθ_max/ω).  While
+;;;; the engine turns that *is* crank-angle stepping; when it does not,
+;;;; dt_max takes over and nothing divides by anything.
 ;;;;
-;;;; which divides by ω — and ω is exactly zero in the two situations this
-;;;; project is *about*: an engine standing still waiting to be kicked, and
-;;;; an engine stalling under load (§3.11).  A formulation that cannot
-;;;; represent a stopped engine is no use to a simulation whose whole
-;;;; interaction is starting one.
+;;;; ---------------------------------------------------------------------
+;;;; Continuous state versus events
+;;;; ---------------------------------------------------------------------
 ;;;;
-;;;; So the state advances in time,
+;;;; Ten numbers are integrated; everything else about a cycle is set at a
+;;;; *discrete moment* and held.  The spark fires at an angle.  The trapped
+;;;; charge is what happens to be in the cylinder when the exhaust port
+;;;; shuts.  Neither is a differential equation, and trying to make them one
+;;;; is how an integrator ends up with a right-hand side that depends on
+;;;; which Runge–Kutta stage it is in.
 ;;;;
-;;;;     dθ/dt = ω
-;;;;     dω/dt = (τ − ½·J'(θ)·ω²) / J(θ)
-;;;;
-;;;; with the step chosen as dt = min(dt_max, Δθ_max / ω).  Whenever the
-;;;; engine is turning at all this *is* crank-angle stepping — the same
-;;;; Δθ per step that §3.4 asks for, and the same stiffness argument holds
-;;;; — and when it is not turning, dt_max takes over and nothing divides by
-;;;; anything.  The only cost is that the step size is computed rather than
-;;;; assumed.
-;;;;
-;;;; dt_max has a second job from M5: §7.4's audio floor makes it 1/96000 s
-;;;; so the pressure trace is sampled above twice Nyquist at any speed.
-;;;; Until there is audio it can be looser.
+;;;; Events are therefore detected once per step, in STEP-ENGINE!, outside
+;;;; the derivative — which stays a pure function of the state it is handed.
 
 (in-package #:cl-piston)
 
 (defparameter *max-crank-step* (* 0.25d0 (/ pi 180.0d0))
   "Largest crank advance per step, radians.  §3.4's 0.25 °CA.")
 
-(defparameter *max-time-step* 1.0d-4
-  "Largest step in seconds, which governs when the engine is turning
-slowly or not at all.  §7.4 tightens this to 1/96000 at M5, when the
-sample rate of the pressure trace starts to matter; 10 kHz is ample for
-a mechanism with no combustion in it.")
+(defparameter *combustion-crank-step* (* 0.10d0 (/ pi 180.0d0))
+  "And 0.1 °CA while burning, which is where the stiffness is.")
 
-(defconstant +atmosphere+ 101325.0d0
-  "Pa.  Both faces of the piston see this at M1, so the gas force is zero
-— computed rather than assumed, so that M3 changes a caller and not this
-file.")
+(defparameter *max-time-step* 1.0d-4
+  "Largest step in seconds, governing when the engine turns slowly or not
+at all.  §7.4 tightens this to 1/96000 at M5, when the sample rate of the
+pressure trace starts to matter.")
+
+(defconstant +atmosphere+ 101325.0d0)
 
 ;;; --------------------------------------------------------------------
 ;;; State
 ;;; --------------------------------------------------------------------
 
-(defstruct (engine-state (:constructor %make-engine-state))
-  (theta 0.0d0 :type f64)               ; crank angle from TDC, radians
-  (omega 0.0d0 :type f64)               ; rad/s
-  (time 0.0d0 :type f64)                ; seconds since the run began
-  (revolutions 0 :type fixnum))         ; completed, for cycle bookkeeping
+(defconstant +sv-theta+ 0)
+(defconstant +sv-omega+ 1)
+(defconstant +sv-cyl-fresh+ 2)
+(defconstant +sv-cyl-burned+ 3)
+(defconstant +sv-cyl-temp+ 4)
+(defconstant +sv-case-fresh+ 5)
+(defconstant +sv-case-burned+ 6)
+(defconstant +sv-case-temp+ 7)
+(defconstant +sv-delivered+ 8)
+(defconstant +sv-work+ 9)
+(defconstant +sv-count+ 10)
 
-(defun make-state (&key (theta 0.0d0) (omega 0.0d0) (rpm nil))
-  (%make-engine-state :theta (float theta 1.0d0)
-                      :omega (if rpm (rpm->omega rpm) (float omega 1.0d0))))
+(defstruct (engine-state (:constructor %make-engine-state))
+  (y (mkf64 +sv-count+) :type f64v)
+  (time 0.0d0 :type f64)
+  (revolutions 0 :type fixnum)
+  (prev-theta 0.0d0 :type f64)
+  ;; --- set at events, held between them
+  (burning nil)
+  (burn-start 0.0d0 :type f64)
+  (burn-duration 0.0d0 :type f64)
+  (burn-mass 0.0d0 :type f64)           ; fresh charge this burn converts
+  (spark-rev -1 :type fixnum)           ; revolution the last spark fired on
+  (trapped-fresh 0.0d0 :type f64)       ; at exhaust closure
+  (trapped-total 0.0d0 :type f64)
+  (residual 0.0d0 :type f64)
+  (ref-p 0.0d0 :type f64)               ; the same moment, for Woschni
+  (ref-v 0.0d0 :type f64)
+  (ref-t 0.0d0 :type f64)
+  ;; --- per-cycle results, latched at the end of each cycle
+  (peak-pressure 0.0d0 :type f64)
+  (last-peak-pressure 0.0d0 :type f64)
+  (last-work 0.0d0 :type f64)
+  (last-delivered 0.0d0 :type f64)
+  (last-trapped-fresh 0.0d0 :type f64)
+  (fires 0 :type fixnum)
+  (misfires 0 :type fixnum))
+
+(macrolet ((slot (name index)
+             `(progn
+                (declaim (inline ,name (setf ,name)))
+                (defun ,name (s) (aref (engine-state-y s) ,index))
+                (defun (setf ,name) (v s)
+                  (setf (aref (engine-state-y s) ,index) (float v 1.0d0))))))
+  (slot engine-state-theta +sv-theta+)
+  (slot engine-state-omega +sv-omega+)
+  (slot state-cyl-fresh +sv-cyl-fresh+)
+  (slot state-cyl-burned +sv-cyl-burned+)
+  (slot state-cyl-temp +sv-cyl-temp+)
+  (slot state-case-fresh +sv-case-fresh+)
+  (slot state-case-burned +sv-case-burned+)
+  (slot state-case-temp +sv-case-temp+)
+  (slot state-delivered +sv-delivered+)
+  (slot state-work +sv-work+))
 
 (declaim (inline rpm->omega omega->rpm))
 (defun rpm->omega (rpm) (/ (* 2.0d0 pi (float rpm 1.0d0)) 60.0d0))
 (defun omega->rpm (omega) (/ (* 60.0d0 (float omega 1.0d0)) (* 2.0d0 pi)))
-
 (defun state-rpm (s) (omega->rpm (engine-state-omega s)))
 
+(defun make-state (&key (engine *engine*) (theta 0.0d0) (omega 0.0d0) rpm)
+  "A stopped engine full of ambient air, unless told otherwise.
+
+Both volumes start at ambient rather than at some contrived operating
+point, because §3.11's whole subject is an engine that has to be started —
+and an engine that begins the simulation already full of hot products has
+been started off-screen."
+  (let* ((s (%make-engine-state))
+         (e engine)
+         (th (float theta 1.0d0))
+         (p (engine-ambient-pressure e))
+         (tt (engine-ambient-temperature e)))
+    (setf (engine-state-theta s) th
+          (engine-state-omega s) (if rpm (rpm->omega rpm) (float omega 1.0d0))
+          (engine-state-prev-theta s) th
+          (state-cyl-temp s) tt
+          (state-case-temp s) tt
+          (state-cyl-fresh s) (/ (* p (cylinder-volume e th)) (* +r-air+ tt))
+          (state-case-fresh s) (/ (* p (crankcase-volume-at e th)) (* +r-air+ tt)))
+    s))
+
 ;;; --------------------------------------------------------------------
-;;; Inertia (§3.9)
+;;; Reading a state
 ;;; --------------------------------------------------------------------
-;;;
-;;; The reciprocating mass moves at a speed that depends on crank angle,
-;;; so the kinetic energy of the whole mechanism is ½·J(θ)·ω² with
-;;;
-;;;     J(θ) = J₀ + m_rec·(ds/dθ)²
-;;;
-;;; and the equation of motion picks up a term that is *not* decoration:
-;;;
-;;;     J(θ)·ω̇ + ½·(dJ/dθ)·ω² = τ
-;;;
-;;; The second term is the torque the engine spends accelerating and
-;;; decelerating its own piston twice per revolution.  It is why a single
-;;; shakes, and dropping it is not a small approximation — it breaks
-;;; conservation of energy, which is what the suite checks.
+
+(defun cylinder-pressure (e s)
+  (declare (type engine e) (type engine-state s))
+  (let ((f (state-cyl-fresh s)) (b (state-cyl-burned s)))
+    (gas-pressure (+ f b) (mixture-r f b) (state-cyl-temp s)
+                  (cylinder-volume e (engine-state-theta s)))))
+
+(defun crankcase-pressure (e s)
+  (declare (type engine e) (type engine-state s))
+  (let ((f (state-case-fresh s)) (b (state-case-burned s)))
+    (gas-pressure (+ f b) (mixture-r f b) (state-case-temp s)
+                  (crankcase-volume-at e (engine-state-theta s)))))
+
+(defun state-burned-fraction (s)
+  (burned-fraction (state-cyl-fresh s) (state-cyl-burned s)))
+
+;;; --------------------------------------------------------------------
+;;; Inertia and torque (§3.9, §3.10) — unchanged from M1
+;;; --------------------------------------------------------------------
 
 (defun effective-inertia (e theta)
-  "J(θ), kg·m²."
+  "J(θ) = J₀ + m_rec·(ds/dθ)², kg·m²."
   (declare (type engine e) (type f64 theta))
   (let ((v (piston-descent-rate e theta)))
     (+ (engine-flywheel-inertia e) (* (engine-recip-mass e) v v))))
 
 (defun inertia-gradient (e theta)
-  "dJ/dθ, kg·m² per radian."
   (declare (type engine e) (type f64 theta))
   (* 2.0d0 (engine-recip-mass e)
-     (piston-descent-rate e theta)
-     (piston-descent-accel e theta)))
+     (piston-descent-rate e theta) (piston-descent-accel e theta)))
 
 (defun kinetic-energy (e s)
-  "½·J(θ)·ω², joules — crank, flywheel and piston together.
-
-Constant under no applied torque, and the test that says so is the one
-that would fail if the ½·J'·ω² term above were missing."
   (declare (type engine e) (type engine-state s))
   (let ((w (engine-state-omega s)))
     (* 0.5d0 (effective-inertia e (engine-state-theta s)) w w)))
 
-;;; --------------------------------------------------------------------
-;;; Torques (§3.9, §3.10)
-;;; --------------------------------------------------------------------
-
 (defun gas-force (e p-cylinder p-crankcase)
-  "Net downward force on the crown, newtons.
-
-Both faces, because this is a two-stroke: the underside of the piston is
-not open to atmosphere but to the crankcase pump, which is above ambient
-whenever it is being compressed.  Leaving the second term out is a small
-error most of the time and a large one during transfer."
+  "Net downward force on the crown, newtons — **both faces**, because the
+underside of this piston is the crankcase pump and not atmosphere."
   (declare (type engine e) (type f64 p-cylinder p-crankcase))
   (* (- p-cylinder p-crankcase) (engine-piston-area e)))
 
 (defun gas-torque (e theta force)
-  "Crank torque from an axial piston force, N·m.
-
-    τ = F · r · sin(θ + φ) / cos φ
-
-Zero at both dead centres regardless of how large F is, which is the
-whole reason an engine needs a flywheel to get past them."
+  "τ = F·r·sin(θ+φ)/cos φ.  Zero at both dead centres however large F is."
   (declare (type engine e) (type f64 theta force))
   (let ((phi (rod-angle e theta)))
     (/ (* force (engine-crank-radius e) (sin (+ theta phi))) (cos phi))))
 
 (defun side-thrust (e theta force)
-  "Force pressing the piston into the liner, newtons: F·tan φ (§3.10).
-
-Changes sign as the rod crosses the axis at TDC, and that reversal is
-piston slap — the mechanical half of the noise in §7.1, and the reason a
-piston has a thrust face and a bore wears oval."
   (declare (type engine e) (type f64 theta force))
   (* force (tan (rod-angle e theta))))
 
 (defun rod-force (e theta force)
-  "Force along the conrod, newtons: F / cos φ."
   (declare (type engine e) (type f64 theta force))
   (/ force (cos (rod-angle e theta))))
 
 (defun friction-torque (e omega applied)
-  "Friction torque, N·m, signed to oppose motion.
+  "τ_f = −sgn(ω)·(τ₀ + c₁·|ω| + c₂·ω²), with stiction below 10⁻⁴ rad/s.
 
-    τ_f = −sgn(ω)·(τ₀ + c₁·|ω| + c₂·ω²)
-
-with stiction: below a whisker of speed, a breakaway torque that the
-applied torque cannot overcome holds the crank still rather than letting
-it creep.  That is what makes §3.11's 'kick it gently and it never
-reaches ignition speed' a result of the model rather than a special case
-— and it is why APPLIED has to be passed in."
+The stiction branch is taken only when there *is* a breakaway torque:
+guarded otherwise it would swallow the viscous term at low speed and
+leave a purely-viscous engine creeping forever instead of stopping."
   (declare (type engine e) (type f64 omega applied))
-  (let ((s (engine-friction-static e))
+  (let ((st (engine-friction-static e))
         (v (engine-friction-viscous e))
         (w (engine-friction-windage e)))
-    ;; The stiction branch is taken only when there *is* a breakaway
-    ;; torque.  Guarding on that matters: with a purely viscous model the
-    ;; branch would otherwise swallow the viscous term below 10⁻⁴ rad/s
-    ;; and leave the crank creeping forever instead of coming to rest.
-    (if (and (plusp s) (< (abs omega) 1.0d-4))
-        ;; at rest: hold, unless the applied torque breaks it free
-        (if (<= (abs applied) s)
-            (- applied)
-            (- (* (signum applied) s)))
-        (- (* (signum omega) (+ s (* v (abs omega)) (* w omega omega)))))))
+    (if (and (plusp st) (< (abs omega) 1.0d-4))
+        (if (<= (abs applied) st) (- applied) (- (* (signum applied) st)))
+        (- (* (signum omega) (+ st (* v (abs omega)) (* w omega omega)))))))
 
-(defun net-torque (e s &key (p-cylinder +atmosphere+) (p-crankcase +atmosphere+)
-                            (load 0.0d0) (applied 0.0d0))
-  "Everything acting on the crank, N·m.
+;;; --------------------------------------------------------------------
+;;; Controls
+;;; --------------------------------------------------------------------
 
-LOAD is the brake of §8.2, always opposing rotation.  APPLIED is an
-external torque — the kick-start drag of §6.1 at M8, and a convenience
-for tests before then."
+(defun %ctl (controls key default)
+  (getf controls key default))
+
+;;; --------------------------------------------------------------------
+;;; The derivative
+;;; --------------------------------------------------------------------
+;;;
+;;; A pure function of (engine, held event state, continuous state), which
+;;; is what lets a Runge–Kutta stage evaluate it at a probe point without
+;;; anything discrete happening as a side effect.
+
+(defparameter *exhaust-plenum-temperature* 700.0d0
+  "K.  What the exhaust side holds when it flows *back* into the cylinder.
+
+A placeholder with a job: M9 replaces the plenum with a pipe that has its
+own state, and then this number goes away.  Until then it only matters
+during the brief reversals near port opening, and only for the enthalpy
+carried back in.")
+
+(defparameter *crankcase-heat-coefficient* 45.0d0
+  "W/(m²·K) for the crankcase, as a flat figure.
+
+Woschni's correlation is for a combustion chamber and has no business
+being applied to a crankcase, where nothing burns and the gas is barely
+above ambient.  A constant is the honest simplification: the crankcase
+loses a little heat and the model says so without pretending to know how.")
+
+(defun %derivative (e s y out controls)
+  "dy/dt into OUT.  See the file header on continuous state versus events."
+  (declare (type engine e) (type engine-state s) (type f64v y out))
+  (let* ((theta (aref y +sv-theta+))
+         (omega (aref y +sv-omega+))
+         (cf (max 0.0d0 (aref y +sv-cyl-fresh+)))
+         (cb (max 0.0d0 (aref y +sv-cyl-burned+)))
+         (ct (max 150.0d0 (aref y +sv-cyl-temp+)))
+         (kf (max 0.0d0 (aref y +sv-case-fresh+)))
+         (kb (max 0.0d0 (aref y +sv-case-burned+)))
+         (kt (max 150.0d0 (aref y +sv-case-temp+)))
+         (delivered (max 0.0d0 (aref y +sv-delivered+)))
+         ;; geometry
+         (vc (cylinder-volume e theta))
+         (vk (crankcase-volume-at e theta))
+         (dsdt (* omega (piston-descent-rate e theta)))
+         (dvc (* (engine-piston-area e) dsdt))     ; dV_cyl/dt
+         (dvk (- dvc))                             ; exactly out of phase
+         ;; cylinder gas
+         (cm (+ cf cb))
+         (cr (mixture-r cf cb))
+         (cfrac (burned-fraction cf cb))
+         (cgam (gas-gamma ct cfrac))
+         (ccv (gas-cv cr cgam))
+         (ccp (gas-cp cr cgam))
+         (pc (gas-pressure cm cr ct vc))
+         ;; crankcase gas
+         (km (+ kf kb))
+         (kr (mixture-r kf kb))
+         (kfrac (burned-fraction kf kb))
+         (kgam (gas-gamma kt kfrac))
+         (kcv (gas-cv kr kgam))
+         (kcp (gas-cp kr kgam))
+         (pk (gas-pressure km kr kt vk))
+         ;; controls
+         (throttle (clampd (float (%ctl controls :throttle 0.25d0) 1.0d0)
+                           0.0d0 1.0d0))
+         ;; port areas
+         (p-ex (port-of e :exhaust))
+         (p-tr (port-of e :transfer))
+         (p-in (port-of e :inlet))
+         (a-ex (port-area e p-ex theta))
+         (a-tr (port-area e p-tr theta))
+         (a-in (* throttle (port-area e p-in theta)))
+         (p-amb (engine-ambient-pressure e))
+         (t-amb (engine-ambient-temperature e))
+         (p-exh (engine-exhaust-pressure e)))
+    (declare (type f64 theta omega))
+    ;; ---- flows.  Upstream is whichever side has the higher pressure,
+    ;; which is the one decision that makes blowdown, transfer, crankcase
+    ;; blow-back and (at M9) a returning pipe pulse the same function.
+    (let* ((ex-out (if (> pc p-exh)
+                       (orifice-mass-flow a-ex (port-cd p-ex) pc ct p-exh cr cgam)
+                       0.0d0))
+           (ex-in (if (> p-exh pc)
+                      (orifice-mass-flow a-ex (port-cd p-ex) p-exh
+                                         *exhaust-plenum-temperature* pc
+                                         +r-burned+ 1.30d0)
+                      0.0d0))
+           (tr-in (if (> pk pc)
+                      (orifice-mass-flow a-tr (port-cd p-tr) pk kt pc kr kgam)
+                      0.0d0))
+           (tr-back (if (> pc pk)
+                        (orifice-mass-flow a-tr (port-cd p-tr) pc ct pk cr cgam)
+                        0.0d0))
+           (in-in (if (> p-amb pk)
+                      (orifice-mass-flow a-in (port-cd p-in) p-amb t-amb pk
+                                         +r-air+ 1.40d0)
+                      0.0d0))
+           (in-back (if (> pk p-amb)
+                        (orifice-mass-flow a-in (port-cd p-in) pk kt p-amb kr kgam)
+                        0.0d0))
+           ;; ---- §3.8: what actually leaves the exhaust
+           (lambda- (scavenge-ratio e delivered vc))
+           (sc (short-circuit-flow e tr-in (plusp a-ex)))
+           (sc-out (min sc ex-out))
+           (rest (- ex-out sc-out))
+           (ex-fresh (+ sc-out (* rest (exhaust-fresh-fraction
+                                        e lambda- (- 1.0d0 cfrac)))))
+           (ex-burned (- ex-out ex-fresh))
+           ;; ---- §3.5: heat release
+           (rate (if (engine-state-burning s)
+                     (* (wiebe-rate (burn-elapsed theta (engine-state-burn-start s))
+                                    0.0d0
+                                    (engine-state-burn-duration s))
+                        (abs omega))
+                     0.0d0))
+           ;; No arbitrary ceiling here.  An earlier version clamped this
+           ;; to `cf × 200`, meaning to stop the burn consuming more fresh
+           ;; charge than exists — and instead throttled the heat release
+           ;; by a factor of six, which showed up as a fired peak barely
+           ;; above the motored one and a flame that never got the charge
+           ;; past 1000 K.  The Wiebe curve integrates to exactly
+           ;; BURN-MASS over the window, and BURN-MASS is what was trapped,
+           ;; so the only guard needed is against burning a cylinder that
+           ;; has somehow already emptied.
+           (burn (if (> cf 1.0d-9) (* (engine-state-burn-mass s) rate) 0.0d0))
+           (fuel-rate (/ burn (+ 1.0d0 (engine-afr e))))
+           (q-comb (* fuel-rate (engine-fuel-lhv e)))
+           ;; ---- §3.6: heat to the walls
+           (w-gas (woschni-velocity
+                   (mean-piston-speed e (omega->rpm omega))
+                   (engine-swept-volume e) pc
+                   ;; motored reference: the trapped state compressed
+                   ;; isentropically to here
+                   (if (> (engine-state-ref-v s) 0.0d0)
+                       (* (engine-state-ref-p s)
+                          (expt (/ (engine-state-ref-v s) vc) 1.32d0))
+                       pc)
+                   (engine-state-ref-p s) (engine-state-ref-v s)
+                   (engine-state-ref-t s)
+                   (engine-state-burning s)))
+           (hc (woschni-coefficient (engine-bore e) pc ct w-gas))
+           (q-wall (* hc (chamber-area e (piston-descent e theta))
+                      (- ct (engine-wall-temperature e))))
+           (q-case (* *crankcase-heat-coefficient*
+                      (* 4.0d0 (engine-piston-area e))
+                      (- kt (engine-crankcase-wall-temperature e))))
+           ;; ---- assemble
+           (dcf (- (+ (* tr-in (- 1.0d0 kfrac)))
+                   ex-fresh (* tr-back (- 1.0d0 cfrac)) burn))
+           (dcb (+ (* tr-in kfrac) ex-in (- ex-burned)
+                   (- (* tr-back cfrac)) burn))
+           (dkf (- (+ in-in (* tr-back (- 1.0d0 cfrac)))
+                   (* tr-in (- 1.0d0 kfrac)) (* in-back (- 1.0d0 kfrac))))
+           (dkb (- (+ (* tr-back cfrac)) (* tr-in kfrac) (* in-back kfrac)))
+           (dcm (+ dcf dcb))
+           (dkm (+ dkf dkb))
+           ;; Enthalpy carried across the boundaries.  Inflow brings the
+           ;; *upstream* gas's cp and temperature; outflow takes this
+           ;; volume's own.  Getting that asymmetry wrong is how a
+           ;; filling-and-emptying model quietly gains or loses energy at
+           ;; every port event.
+           (cp-exh (gas-cp +r-burned+ 1.30d0))
+           (h-cyl (+ (* tr-in kcp kt)                          ; in, from case
+                     (* ex-in cp-exh *exhaust-plenum-temperature*) ; in, from pipe
+                     (- (* ex-out ccp ct))                     ; out, to pipe
+                     (- (* tr-back ccp ct))))                  ; out, to case
+           (h-case (+ (* in-in (gas-cp +r-air+ 1.40d0) t-amb)  ; in, from carb
+                      (* tr-back ccp ct)                       ; in, from cyl
+                      (- (* tr-in kcp kt))                     ; out, to cyl
+                      (- (* in-back kcp kt))))                 ; out, blow-back
+           (du-cyl (+ (- (* pc dvc)) q-comb (- q-wall) h-cyl))
+           (du-case (+ (- (* pk dvk)) (- q-case) h-case))
+           (dct (if (> cm 1.0d-9)
+                    (/ (- du-cyl (* ccv ct dcm)) (* cm ccv))
+                    0.0d0))
+           (dkt (if (> km 1.0d-9)
+                    (/ (- du-case (* kcv kt dkm)) (* km kcv))
+                    0.0d0))
+           ;; ---- mechanics
+           ;;
+           ;; :GAS NIL removes the gas force, leaving the bare mechanism.
+           ;; Not a fudge: it is the configuration a motored rig runs in
+           ;; with the head off, and it is the only way to test §3.9's
+           ;; angle-dependent inertia in isolation — with a cylinder
+           ;; attached, kinetic energy is not conserved because the gas is
+           ;; doing work on the piston, which is the entire point of the
+           ;; engine and entirely in the way of that particular test.
+           (force (if (%ctl controls :gas t) (gas-force e pc pk) 0.0d0))
+           (tau-gas (gas-torque e theta force))
+           (load (float (%ctl controls :load 0.0d0) 1.0d0))
+           (applied (float (%ctl controls :applied 0.0d0) 1.0d0))
+           (tau-load (if (< (abs omega) 1.0d-4)
+                         0.0d0
+                         (- (* (signum omega) (abs load)))))
+           (driving (+ tau-gas tau-load applied))
+           (tau (+ driving (friction-torque e omega driving))))
+      (setf (aref out +sv-theta+) omega
+            (aref out +sv-omega+)
+            (/ (- tau (* 0.5d0 (inertia-gradient e theta) omega omega))
+               (effective-inertia e theta))
+            (aref out +sv-cyl-fresh+) dcf
+            (aref out +sv-cyl-burned+) dcb
+            (aref out +sv-cyl-temp+) dct
+            (aref out +sv-case-fresh+) dkf
+            (aref out +sv-case-burned+) dkb
+            (aref out +sv-case-temp+) dkt
+            ;; delivered: fresh charge that crossed the transfer port
+            (aref out +sv-delivered+) (* tr-in (- 1.0d0 kfrac))
+            ;; indicated work, ∮p dV over the cylinder
+            (aref out +sv-work+) (* pc dvc))))
+  out)
+
+;;; --------------------------------------------------------------------
+;;; Events (§3.5, §3.8)
+;;; --------------------------------------------------------------------
+
+(defun burn-elapsed (theta start)
+  "Crank angle since the burn began, radians, **handling the wrap at 2π**.
+
+This exists because of a bug that cost most of the heat release and left
+an engine that fired feebly and looked almost plausible while doing it.
+
+Ignition is at 20° BTDC, which on a 0..2π scale is 340°.  The burn then
+runs *through* TDC — so a few degrees in, θ wraps to zero and every naive
+comparison of the form `θ > burn_start` becomes false for the rest of the
+window.  The Wiebe rate returned zero, combustion stopped after about
+thirteen degrees, and the symptom was a peak pressure only a little above
+motored and a charge that never got past 1100 K.  Nothing errored.
+
+`(mod (θ − start) 2π)` is right for both cases: just after the start it
+gives a small positive number whichever side of the wrap θ is on, and
+just *before* the start it gives something near 2π, which is far past any
+burn duration and so reads as `not burning yet`."
+  (declare (type f64 theta start))
+  (mod (- theta start) (* 2.0d0 pi)))
+
+(defun %crossed-p (prev new target)
+  "Did the crank pass TARGET going forwards between PREV and NEW?
+Handles the wrap through 2π, which is where every angle comparison in a
+cycle simulation goes wrong."
+  (declare (type f64 prev new target))
+  (if (<= prev new)
+      (and (< prev target) (<= target new))
+      (or (< prev target) (<= target new))))
+
+(defun %fire-spark (e s controls)
+  "Decide what the spark does this cycle (§3.5).
+
+Three questions in order, and each can end the cycle: is the magneto
+turning fast enough to make a spark at all; will a charge this dilute
+take; and if so, how long before there is appreciable heat release."
   (declare (type engine e) (type engine-state s))
-  (let* ((theta (engine-state-theta s))
-         (omega (engine-state-omega s))
-         (tau-gas (gas-torque e theta (gas-force e p-cylinder p-crankcase)))
-         (tau-load (if (< (abs omega) 1.0d-4)
-                       0.0d0
-                       (- (* (signum omega) (abs load)))))
-         (driving (+ tau-gas tau-load applied)))
-    (+ driving (friction-torque e omega driving))))
+  (let* ((omega (engine-state-omega s))
+         (strength (spark-strength e omega))
+         (residual (engine-state-residual s))
+         (trapped (engine-state-trapped-fresh s))
+         (density (if (> (engine-state-ref-v s) 0.0d0)
+                      (/ (engine-state-trapped-total s) (engine-state-ref-v s))
+                      1.0d0))
+         (rho-ref (/ (engine-ambient-pressure e)
+                     (* +r-air+ (engine-ambient-temperature e)))))
+    (cond
+      ((not (%ctl controls :ignition t)) (incf (engine-state-misfires s)))
+      ((not (plusp strength)) (incf (engine-state-misfires s)))
+      ((not (mixture-lights-p e residual strength))
+       (incf (engine-state-misfires s)))
+      ((<= trapped 1.0d-9) (incf (engine-state-misfires s)))
+      (t
+       (let ((delay (ignition-delay-for e residual density strength rho-ref)))
+         (setf (engine-state-burning s) t
+               ;; kept on the 0..2π scale, which is what BURN-ELAPSED
+               ;; expects and what makes a burn through TDC work
+               (engine-state-burn-start s)
+               (mod (+ (engine-state-theta s) delay) (* 2.0d0 pi))
+               (engine-state-burn-duration s)
+               (burn-duration-for e trapped residual
+                                  (* (engine-nominal-charge e)
+                                     (reference-mass e)))
+               ;; only the fresh charge burns; the residual is already burned
+               (engine-state-burn-mass s) trapped)
+         (incf (engine-state-fires s)))))))
+
+(defun %handle-events (e s controls)
+  "Everything discrete, once per step, outside the derivative."
+  (declare (type engine e) (type engine-state s))
+  (let ((prev (engine-state-prev-theta s))
+        (now (engine-state-theta s)))
+    ;; --- exhaust closes: this is what got trapped, and it is the state
+    ;; the compression that follows starts from (§3.1's trapped ratio).
+    (multiple-value-bind (eo ec) (port-timing e (port-of e :exhaust))
+      (declare (ignore eo))
+      (when (%crossed-p prev now ec)
+        (let* ((f (state-cyl-fresh s)) (b (state-cyl-burned s))
+               (total (+ f b)))
+          (setf (engine-state-trapped-fresh s) f
+                (engine-state-trapped-total s) total
+                (engine-state-residual s) (if (> total 0.0d0) (/ b total) 1.0d0)
+                (engine-state-ref-v s) (cylinder-volume e now)
+                (engine-state-ref-t s) (state-cyl-temp s)
+                (engine-state-ref-p s) (cylinder-pressure e s)))))
+    ;; --- the spark
+    (let ((sa (spark-angle e)))
+      (when (and (%crossed-p prev now sa)
+                 (/= (engine-state-spark-rev s) (engine-state-revolutions s)))
+        (setf (engine-state-spark-rev s) (engine-state-revolutions s))
+        (%fire-spark e s controls)))
+    ;; --- the burn finishes
+    (when (and (engine-state-burning s)
+               (let ((elapsed (burn-elapsed now (engine-state-burn-start s))))
+                 (and (> elapsed (* 1.6d0 (engine-state-burn-duration s)))
+                      ;; and not merely *before* it has started, which the
+                      ;; wrap makes look like a very large elapsed angle
+                      (< elapsed (* 1.9d0 pi)))))
+      (setf (engine-state-burning s) nil))
+    ;; --- transfer opens: a new scavenge period, so the per-cycle
+    ;; accumulators of §3.8 start again
+    (multiple-value-bind (to) (port-timing e (port-of e :transfer))
+      (when (%crossed-p prev now to)
+        (setf (engine-state-last-delivered s) (state-delivered s)
+              (engine-state-last-trapped-fresh s) (engine-state-trapped-fresh s)
+              (engine-state-last-work s) (state-work s)
+              (engine-state-last-peak-pressure s) (engine-state-peak-pressure s)
+              (engine-state-peak-pressure s) 0.0d0
+              (state-delivered s) 0.0d0
+              (state-work s) 0.0d0))))
+  (setf (engine-state-peak-pressure s)
+        (max (engine-state-peak-pressure s) (cylinder-pressure e s))
+        (engine-state-prev-theta s) (engine-state-theta s))
+  s)
 
 ;;; --------------------------------------------------------------------
 ;;; The step
 ;;; --------------------------------------------------------------------
 
-(defun state-derivative (e theta omega torque)
-  "(values dθ/dt dω/dt) — the equation of motion, solved for ω̇."
-  (declare (type engine e) (type f64 theta omega torque))
-  (values omega
-          (/ (- torque (* 0.5d0 (inertia-gradient e theta) omega omega))
-             (effective-inertia e theta))))
+(defvar *rk-k1* nil) (defvar *rk-k2* nil) (defvar *rk-k3* nil)
+(defvar *rk-k4* nil) (defvar *rk-tmp* nil)
+
+(defun %rk-scratch ()
+  "Five work vectors, allocated once.  §4.4: the integrator does not cons."
+  (unless *rk-k1*
+    (setf *rk-k1* (mkf64 +sv-count+) *rk-k2* (mkf64 +sv-count+)
+          *rk-k3* (mkf64 +sv-count+) *rk-k4* (mkf64 +sv-count+)
+          *rk-tmp* (mkf64 +sv-count+))))
+
+(defun step-engine! (e s dt &rest controls)
+  "Advance S by DT seconds.  Classical RK4 over the continuous state, then
+the discrete events of §3.5 and §3.8."
+  (declare (type engine e) (type engine-state s) (type f64 dt))
+  (%rk-scratch)
+  (let ((y (engine-state-y s))
+        (k1 *rk-k1*) (k2 *rk-k2*) (k3 *rk-k3*) (k4 *rk-k4*) (tmp *rk-tmp*))
+    (flet ((probe (k factor)
+             (dotimes (i +sv-count+)
+               (setf (aref tmp i) (+ (aref y i) (* factor dt (aref k i)))))))
+      (%derivative e s y k1 controls)
+      (probe k1 0.5d0) (%derivative e s tmp k2 controls)
+      (probe k2 0.5d0) (%derivative e s tmp k3 controls)
+      (probe k3 1.0d0) (%derivative e s tmp k4 controls)
+      (dotimes (i +sv-count+)
+        (incf (aref y i)
+              (* (/ dt 6.0d0)
+                 (+ (aref k1 i) (* 2.0d0 (aref k2 i))
+                    (* 2.0d0 (aref k3 i)) (aref k4 i))))))
+    ;; Masses and temperatures are physical quantities with floors.  A
+    ;; step that takes one slightly negative is the integrator being
+    ;; asked to empty a volume faster than it has gas; clamping is the
+    ;; honest response, and the alternative — letting it go negative — is
+    ;; a NaN two steps later with no clue where it came from.
+    (dolist (i (list +sv-cyl-fresh+ +sv-cyl-burned+
+                     +sv-case-fresh+ +sv-case-burned+ +sv-delivered+))
+      (setf (aref y i) (max 0.0d0 (aref y i))))
+    (setf (aref y +sv-cyl-temp+) (clampd (aref y +sv-cyl-temp+) 150.0d0 4000.0d0)
+          (aref y +sv-case-temp+) (clampd (aref y +sv-case-temp+) 150.0d0 1200.0d0))
+    ;; wrap the crank, counting revolutions before doing so
+    (loop while (>= (aref y +sv-theta+) (* 2.0d0 pi))
+          do (decf (aref y +sv-theta+) (* 2.0d0 pi))
+             (incf (engine-state-revolutions s)))
+    (loop while (< (aref y +sv-theta+) 0.0d0)
+          do (incf (aref y +sv-theta+) (* 2.0d0 pi))
+             (decf (engine-state-revolutions s)))
+    (incf (engine-state-time s) dt))
+  (apply #'%handle-events e s (list controls))
+  s)
 
 (defun choose-dt (e s &key (max-crank *max-crank-step*) (max-dt *max-time-step*))
   "The step for this state: bounded in crank angle while turning, bounded
-in time while not.  See the header."
+in time while not — and tightened through combustion, which is where the
+stiffness is."
   (declare (type engine e) (type engine-state s) (ignore e))
-  (let ((w (abs (engine-state-omega s))))
-    (min max-dt (if (< w 1.0d-6) max-dt (/ max-crank w)))))
-
-(defun step-engine! (e s dt &rest torque-args)
-  "Advance S by DT seconds.  Classical RK4.
-
-TORQUE-ARGS are passed to NET-TORQUE at every stage, so a load or an
-applied torque is held constant across the step — which is what they are:
-inputs sampled once per step, not functions of the sub-stage state."
-  (declare (type engine e) (type engine-state s) (type f64 dt))
-  (let ((th (engine-state-theta s))
-        (om (engine-state-omega s)))
-    (flet ((deriv (theta omega)
-             (let ((probe (%make-engine-state :theta theta :omega omega)))
-               (multiple-value-list
-                (state-derivative e theta omega
-                                  (apply #'net-torque e probe torque-args))))))
-      (destructuring-bind (k1t k1w) (deriv th om)
-        (destructuring-bind (k2t k2w) (deriv (+ th (* 0.5d0 dt k1t))
-                                             (+ om (* 0.5d0 dt k1w)))
-          (destructuring-bind (k3t k3w) (deriv (+ th (* 0.5d0 dt k2t))
-                                               (+ om (* 0.5d0 dt k2w)))
-            (destructuring-bind (k4t k4w) (deriv (+ th (* dt k3t))
-                                                 (+ om (* dt k3w)))
-              (let ((new-th (+ th (* (/ dt 6.0d0)
-                                     (+ k1t (* 2.0d0 k2t) (* 2.0d0 k3t) k4t))))
-                    (new-om (+ om (* (/ dt 6.0d0)
-                                     (+ k1w (* 2.0d0 k2w) (* 2.0d0 k3w) k4w)))))
-                ;; Count revolutions before wrapping, so a caller can ask
-                ;; how many cycles have passed without watching for the
-                ;; angle to jump.
-                (loop while (>= new-th (* 2.0d0 pi))
-                      do (decf new-th (* 2.0d0 pi))
-                         (incf (engine-state-revolutions s)))
-                (loop while (< new-th 0.0d0)
-                      do (incf new-th (* 2.0d0 pi))
-                         (decf (engine-state-revolutions s)))
-                (setf (engine-state-theta s) new-th
-                      (engine-state-omega s) new-om)
-                (incf (engine-state-time s) dt))))))))
-  s)
+  (let ((w (abs (engine-state-omega s)))
+        (crank (if (engine-state-burning s)
+                   (min max-crank *combustion-crank-step*)
+                   max-crank)))
+    (min max-dt (if (< w 1.0d-6) max-dt (/ crank w)))))
 
 (defun run-engine! (e s seconds &key on-step (max-crank *max-crank-step*)
-                                     (max-dt *max-time-step*) torque-args)
+                                     (max-dt *max-time-step*) controls)
   "Advance S for SECONDS of simulated time, choosing each step.
 
-ON-STEP, if given, is called with (state dt) after each step — the hook
-the instruments of §5.7 and the audio of §7.6 will both hang off."
+CONTROLS is a plist: :throttle 0..1, :load and :applied in N·m, :ignition
+nil to cut the spark."
   (declare (type engine e) (type engine-state s))
   (let ((target (+ (engine-state-time s) (float seconds 1.0d0))))
     (loop while (< (engine-state-time s) target)
           do (let ((dt (min (choose-dt e s :max-crank max-crank :max-dt max-dt)
                             (- target (engine-state-time s)))))
                (when (<= dt 0.0d0) (return))
-               (apply #'step-engine! e s dt torque-args)
+               (apply #'step-engine! e s dt controls)
                (when on-step (funcall on-step s dt)))))
   s)
+
+;;; --------------------------------------------------------------------
+;;; What a cycle came to (§3.8, §3.12)
+;;; --------------------------------------------------------------------
+
+(defun state-imep (e s)
+  "Indicated mean effective pressure of the last completed cycle, Pa.
+
+Work per cycle over swept volume.  A two-stroke fires every revolution, so
+there is no factor of two here — and putting one in is the classic way to
+report half the power."
+  (declare (type engine e) (type engine-state s))
+  (/ (engine-state-last-work s) (engine-swept-volume e)))
+
+(defun state-indicated-power (e s)
+  "W, from the last cycle's work at the current speed."
+  (declare (type engine e) (type engine-state s))
+  (* (engine-state-last-work s) (/ (abs (engine-state-omega s)) (* 2.0d0 pi))))
+
+(defun state-delivery-ratio (e s)
+  (delivery-ratio e (engine-state-last-delivered s)))
+
+(defun state-trapping-efficiency (s)
+  (trapping-efficiency (engine-state-last-delivered s)
+                       (engine-state-last-trapped-fresh s)))
+
+(defun state-scavenging-efficiency (s)
+  (scavenging-efficiency (engine-state-last-trapped-fresh s)
+                         (engine-state-trapped-total s)))

@@ -451,3 +451,101 @@ zero. Which is the libGL trap of §5.8 wearing a different hat, and it is worth
 recognising on sight: **a GL call that answers zero where it should answer an
 enum is almost always "there is no current context", not "the thing you asked
 about is broken."**
+
+---
+
+## M3 — it fires
+
+*2026-08-19*
+
+### The burn runs through top dead centre, where the angle wraps
+
+The most expensive bug in the project so far, and the one that looked most
+like working code.
+
+Ignition is 20° before top dead centre. On a crank angle that runs 0..2π that
+is **340°** — so the burn starts near the end of the revolution and continues
+*through* the wrap to zero. Every comparison of the form `θ > burn_start` goes
+false the instant the angle resets, and `wiebe-rate` returned zero for the
+rest of the window.
+
+Combustion therefore ran for about thirteen degrees and stopped. The engine
+still fired. It still made positive work. Peak pressure rose from 19.6 bar
+motored to 28.6 bar fired, which is a perfectly plausible-looking number, and
+the whole cycle had the right shape. What gave it away was the **gas
+temperature**: 1104 K, when 132 J into 40 mg of charge has to produce a rise
+of some 3000 K. The pressure looked believable; the temperature could not be
+argued with.
+
+`burn-elapsed` computes `(mod (θ − start) 2π)`, which is right on both sides
+of the wrap — and, usefully, reads as *nearly a full revolution* when the burn
+has not started yet, which is far past any burn duration and so means "not
+yet" without a special case.
+
+The general lesson: **a cyclic coordinate is not an ordered one.** Anything
+that compares two crank angles has to say what it means by "after".
+
+### A clamp meant to prevent one bug caused a worse one
+
+The burn rate was clamped to `cf × 200` — cylinder fresh mass times an
+arbitrary constant — with the intent of stopping combustion consuming more
+charge than exists. The Wiebe curve already integrates to exactly the trapped
+mass over its window, so the guard was unnecessary; and the constant, chosen
+by feel, throttled the heat release to about a sixth.
+
+Two wrong things compounding: a defensive clamp for a problem that could not
+occur, with a magic number nobody had reasoned about. Removing it entirely was
+the fix, and the only guard now is against burning a cylinder that has somehow
+already emptied.
+
+### Normalising against the wrong reference inflated every burn duration
+
+§3.5 makes burn duration scale as `(m_ref / m_trapped)^n`, so a lightly-loaded
+engine burns slowly. `m_ref` was a cylinder-full of ambient air.
+
+A two-stroke never traps a cylinder-full. Its charging efficiency is about
+0.42, so even at wide open throttle the ratio read 1/0.42 and the load term
+behaved as though the engine were always at part throttle. Every burn came out
+a third too long — 70° instead of 54° — and the consequence was a peak nearly
+twenty degrees after top dead centre, with the pressure well below band while
+nothing in the model was obviously wrong.
+
+The reference is now what this engine actually traps at full throttle. The
+lesson is about *what a normalisation constant means*: a ratio is only
+dimensionless in the useful sense if its denominator is a state the system can
+actually reach.
+
+### Fixing the combustion fixed the scavenging, which had looked separately broken
+
+Before the TDC bug was found, trapping efficiency read 1.00, scavenging
+efficiency 1.00 and residual fraction 0.00 — an engine that lost nothing out
+of the exhaust and trapped no burned gas at all, which no two-stroke does. The
+obvious suspects were the Benson–Brandham parameters, and it was tempting to
+start fitting `Λ_pd` and `σ`.
+
+They were not the problem. With combustion truncated there was very little hot
+gas to blow down, so the cylinder never reached a pressure that would drive
+much out of the exhaust port, and the scavenging model was being asked to
+distribute almost nothing. Once the burn completed, the same untouched
+parameters produced TE 0.59, SE 0.89 and a residual of 0.11 — all inside
+§3.12's bands.
+
+**Two wrong-looking subsystems, one cause.** The temptation to fit parameters
+until the symptom goes away is exactly what would have hidden the real bug and
+left a scavenging model calibrated to compensate for a broken flame.
+
+### The engine over-revs, and that is the right answer
+
+Unloaded it runs to around 10 000 rpm. The first instinct was that friction is
+wrong; it is not — the friction model gives about 2 N·m at that speed, which
+corresponds to an FMEP near 2.5 bar and is entirely reasonable.
+
+What is missing is that a real two-stroke's torque *falls off a cliff* past its
+tuned speed, and the thing that makes that cliff is the exhaust pipe. Without
+one the delivery ratio sags only slightly with speed and the torque curve is a
+gentle hump, so the engine keeps accelerating until windage catches it.
+
+So this is not a defect to be tuned away with a fudged friction coefficient.
+It is the honest behaviour of the model as specified, and M9 — the tuned pipe —
+is exactly the milestone that fixes it. Recorded here so that nobody later
+"corrects" it by inventing friction that is not there.
