@@ -620,6 +620,36 @@ burn duration and so reads as `not burning yet`."
   (declare (type f64 theta start))
   (mod (- theta start) (* 2.0d0 pi)))
 
+(defun burn-fraction (e s)
+  "Burned mass fraction of the charge this cycle, 0 to 1.
+
+Not simply `(wiebe (burn-elapsed ...) ...)`, and the difference is a bug
+worth keeping a name on.
+
+BURN-ELAPSED returns *nearly 2π* when the burn has not started yet — which
+is deliberate, and is what makes it read as `not yet` for a rate.  WIEBE
+sees that same number as far past the end of the window and returns 1.0:
+fully burned.  So between the spark and the start of heat release, which
+is the ignition delay of §3.5, anything asking WIEBE directly was told the
+charge had entirely burned.
+
+The physics never noticed, because the first law uses WIEBE-RATE and a
+rate is zero at both ends.  The *flame* of §5.5 noticed immediately: it
+appeared at full size at the spark and then collapsed to nothing when
+combustion actually began.  Same wrap as M3's, in the opposite direction,
+and visible only in the picture."
+  (declare (type engine e) (type engine-state s) (ignore e))
+  (if (not (engine-state-burning s))
+      0.0d0
+      (let* ((d (engine-state-burn-duration s))
+             (elapsed (burn-elapsed (engine-state-theta s)
+                                    (engine-state-burn-start s))))
+        ;; The burn is cleared at 1.6·duration, so anything past twice it
+        ;; is on the far side of the wrap and has not begun.
+        (if (> elapsed (min (* 2.0d0 d) 5.0d0))
+            0.0d0
+            (wiebe elapsed 0.0d0 d)))))
+
 (defun %crossed-p (prev new target)
   "Did the crank pass TARGET going forwards between PREV and NEW?
 Handles the wrap through 2π, which is where every angle comparison in a

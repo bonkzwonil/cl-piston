@@ -100,7 +100,7 @@
    #:engine-state-fires #:engine-state-misfires
    #:state-imep #:state-indicated-power #:state-delivery-ratio
    #:state-trapping-efficiency #:state-scavenging-efficiency
-   #:*combustion-crank-step* #:burn-elapsed
+   #:*combustion-crank-step* #:burn-elapsed #:burn-fraction
    #:*simulation-quality* #:*quality-steps* #:set-simulation-quality
    #:with-simulation-quality
    #:port-flows #:compute-port-flows #:state-port-flows
@@ -131,6 +131,15 @@
    #:make-crank-mesh #:make-flywheel-mesh #:make-crankcase-mesh
    #:rod-web-gap
    #:piston-matrix #:crank-matrix #:rod-matrix #:static-matrix
+   ;; render/charge — §5.4, where the gas is
+   #:charge-field #:make-charge-field #:charge-field-nx #:charge-field-ny
+   #:charge-field-fresh #:charge-field-burned #:charge-field-temp
+   #:charge-field-x0 #:charge-field-x1 #:charge-field-y0 #:charge-field-y1
+   #:cf-index #:cf-cell-x #:cf-cell-y #:charge-region #:charge-velocity
+   #:cell-region #:update-charge-regions
+   #:+region-solid+ #:+region-cylinder+ #:+region-crankcase+
+   #:charge-step #:charge-seed #:charge-renormalise
+   #:flame-radius #:plug-position #:*loop-gain*
    ;; render/camera — the orbit camera (§5.1)
    #:camera #:make-camera #:frame-engine-camera #:camera-eye
    #:camera-view-matrix #:camera-projection-matrix
