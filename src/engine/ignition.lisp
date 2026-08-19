@@ -18,6 +18,17 @@
 
 (in-package #:cl-piston)
 
+;;; Compiled for speed.  This file is the simulation's inner loop and the
+;;; profile said so plainly: without this declaim a quarter of the runtime
+;;; went to SB-KERNEL:TWO-ARG-* and friends — generic arithmetic, boxing
+;;; every double-float intermediate, because SBCL will not specialise
+;;; arithmetic it has not been asked to.
+;;;
+;;; Safety stays at 1.  This is a physics model and a type error here is a
+;;; result nobody should trust; the cost of keeping the checks is small
+;;; next to the cost of not having them.
+(declaim (optimize (speed 3) (safety 1) (debug 1)))
+
 (defun spark-angle (e)
   "Where in the revolution the spark fires, radians from TDC.
 

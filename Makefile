@@ -137,7 +137,7 @@ smoke-mesa:
 ##   RPM=7000 THROTTLE=0.95 make listen   wide open
 RPM ?= 6000
 THROTTLE ?= 0.9
-SECONDS ?= 2.0
+SECONDS ?= 6.0
 listen:
 	$(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/audio :silent t)' \

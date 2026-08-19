@@ -858,3 +858,65 @@ gain about seven percent per cycle and look almost right."
         (is-about m0 m1 (* 2d-4 m0))
         ;; but the composition must have
         (is-true (> (pist:state-cyl-burned s) 0d0))))))
+
+;;; ------------------------------------------------- simulation quality
+
+(test the-coarser-steps-agree-with-the-reference
+  "**What licenses the resolution knob.**  A setting that trades accuracy
+for speed is only offerable if somebody has measured what it trades, so
+this compares :normal and :fast against :fine on the numbers §3.12 cares
+about.
+
+The tolerances are the claim: :normal is indistinguishable and :fast
+costs a few percent of peak pressure and nothing else worth naming.  If
+this test starts failing, the knob has stopped being safe and the
+defaults need revisiting — not the tolerances."
+  (flet ((settle (quality)
+           (pist:with-simulation-quality (quality)
+             (let* ((e (pist:make-engine))
+                    (s (pist:make-state :engine e :rpm 7000)))
+               (pist:run-engine! e s 0.4d0 :controls '(:throttle 0.95d0))
+               (list (pist:engine-state-last-peak-pressure s)
+                     (pist:state-imep e s)
+                     (pist:state-delivery-ratio e s)
+                     (pist:state-trapping-efficiency s))))))
+    (destructuring-bind (peak imep dr te) (settle :fine)
+      (destructuring-bind (npeak nimep ndr nte) (settle :normal)
+        (is-about peak npeak (* 0.02d0 peak))
+        (is-about imep nimep (* 0.02d0 imep))
+        (is-about dr ndr 0.02d0)
+        (is-about te nte 0.02d0))
+      (destructuring-bind (fpeak fimep fdr fte) (settle :fast)
+        (is-about peak fpeak (* 0.06d0 peak))
+        (is-about imep fimep (* 0.04d0 imep))
+        (is-about dr fdr 0.03d0)
+        (is-about te fte 0.03d0)))))
+
+(test the-quality-setting-actually-changes-the-step
+  (pist:with-simulation-quality (:fine)
+    (is-about (* 0.25d0 (/ pi 180)) pist:*max-crank-step* 1d-12))
+  (pist:with-simulation-quality (:fast)
+    (is-about (* 1.00d0 (/ pi 180)) pist:*max-crank-step* 1d-12))
+  ;; and it is restored afterwards
+  (let ((before pist:*simulation-quality*))
+    (pist:with-simulation-quality (:fast) nil)
+    (is (eq before pist:*simulation-quality*)))
+  (signals error (pist:set-simulation-quality :ludicrous)))
+
+(test the-tabulated-port-area-matches-the-exact-one
+  "§3.3's table is an optimisation, and an optimisation that changes the
+answer is a bug wearing a disguise.  The table is what the flow solver
+reads a quarter of a million times a simulated second; this is what says
+it may."
+  (let ((e (pist:make-engine)))
+    (dolist (name '(:exhaust :transfer :inlet))
+      (let* ((p (pist:port-of e name))
+             (full (pist:port-full-area p))
+             (worst 0d0))
+        (loop for i from 0 below 3600
+              for th = (* 2 pi (/ i 3600d0))
+              do (setf worst (max worst (abs (- (pist:port-area e p th)
+                                                (pist:port-area-exact e p th))))))
+        (is-true (< worst (* 2d-3 full))
+                 "~a: table and exact differ by up to ~,3f% of the window"
+                 name (* 100 (/ worst full)))))))

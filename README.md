@@ -208,6 +208,29 @@ peak. And sound only plays near real time: below about half speed the
 simulation produces less audio than the sink consumes, which is a click rather
 than a slow engine, so slow motion mutes and says so.
 
+### It runs in real time
+
+The simulation is configurable in resolution, because sound needs it to keep
+up. `:normal` is the default and is indistinguishable from the reference —
+0.03% on IMEP, 0.3% on peak pressure, nothing at all on the efficiencies — for
+two and a half times the speed. `k` cycles it in the window, and the HUD shows
+what the simulation is actually achieving against the wall clock.
+
+| | Δθ | realtime @6000 rpm | @9000 rpm |
+|---|---|---|---|
+| `:fine` | 0.25° | 0.83× | 0.74× |
+| `:normal` | 0.50° | **1.84×** | **1.47×** |
+| `:fast` | 1.00° | 2.45× | 2.27× |
+
+Measured with everything running — simulation, audio, geometry and HUD. The
+suite always runs at `:fine`, so a published number never comes from a
+resolution nobody would publish.
+
+The engine also has something to drive. Against a constant brake an engine
+either pulls away or stalls; against a **quadratic** load — a fan, a propeller,
+a vehicle against drag — every throttle opening has a speed it settles at,
+which is what makes a throttle behave like one. `l` cycles the load.
+
 Next: **M4**, the gas picture — the in-cylinder charge field, the flame kernel
 at the plug, and volume rendering. The first time you can watch the charge
 short-circuit straight out of the exhaust.

@@ -39,6 +39,7 @@
    #:port #:make-port #:default-ports #:port-of
    #:port-name #:port-kind #:port-threshold #:port-height #:port-width
    #:port-corner #:port-count #:port-cd #:port-full-area #:port-azimuth
+   #:engine-exhaust-port #:engine-transfer-port #:engine-inlet-port
    #:engine-piston-compression-height #:engine-piston-length
    #:engine-barrel-radius #:engine-fin-radius #:engine-fin-count
    #:engine-deck-height #:engine-head-height
@@ -46,7 +47,7 @@
    #:engine-web-radius #:engine-web-width
    #:engine-crankpin-radius #:engine-journal-radius
    #:crown-tdc-height #:port-window-top #:skirt-bottom-height
-   #:engine-afr #:engine-fuel-lhv #:engine-ambient-pressure
+   #:engine-carburettor-bore #:engine-afr #:engine-fuel-lhv #:engine-ambient-pressure
    #:engine-ambient-temperature #:engine-exhaust-pressure
    #:engine-wall-temperature #:engine-crankcase-wall-temperature
    #:engine-ignition-advance #:engine-spark-min-omega
@@ -60,7 +61,8 @@
    #:crank-angle-at-descent
    #:cylinder-volume #:crankcase-volume-at #:trapped-volume
    #:port-uncovered-depth #:port-area-at-depth #:port-width-at-depth
-   #:port-area #:port-open-p #:port-timing #:blowdown-angle
+   #:port-area #:port-area-exact #:ensure-port-table #:*port-table-steps*
+   #:port-open-p #:port-timing #:blowdown-angle
    #:port-table #:make-port-table #:port-table-area #:make-port-tables
    #:port-table-n #:port-table-areas #:port-table-port
    ;; engine/gas — §3.4 the fluid, §3.5 heat release, §3.6/§3.7
@@ -99,6 +101,8 @@
    #:state-imep #:state-indicated-power #:state-delivery-ratio
    #:state-trapping-efficiency #:state-scavenging-efficiency
    #:*combustion-crank-step* #:burn-elapsed
+   #:*simulation-quality* #:*quality-steps* #:set-simulation-quality
+   #:with-simulation-quality
    #:port-flows #:compute-port-flows #:state-port-flows
    #:port-flows-exhaust-out #:port-flows-exhaust-in
    #:port-flows-transfer-in #:port-flows-transfer-back

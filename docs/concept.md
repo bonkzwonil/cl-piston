@@ -438,9 +438,42 @@ when the case is pressurised and the throttle is shut, exhaust gas sucked
 same equation with the arguments swapped, and none of it needs a state
 machine deciding which regime the engine is in.
 
-`C_d` per port, 0.6–0.85, fitted; the inlet's is additionally multiplied by
-the **throttle**, which is where the slider of §8 enters the physics and the
-only place it does.
+`C_d` per port, 0.6–0.85, fitted.
+
+**The throttle acts on the carburettor's throat, not on the inlet port**, and
+the two sit in series so that whichever is tighter governs:
+
+```
+1/A² = 1/A_port² + 1/A_carb²        A_carb = throttle · π/4 · d²
+```
+
+This is the one part of §5.9's deferred carburettor that could not be
+deferred. Metering, atomisation and the oil fraction are a project of their own
+and buy nothing the model needs; but a carburettor *bore* is not metering, it
+is a hole, and leaving it out gave the throttle almost no authority. A
+fifth-open throttle still passed 54 mm² through the inlet window, which fills a
+50 cm³ crankcase without trying, and the engine reached 9500 rpm at 20%
+throttle. A 13 mm bore — a real figure for this class — brings that to about
+6300.
+
+**And the engine needs something to drive.** §8.2's load control is a brake:
+constant torque, which is what a dynamometer applies and the right model for
+one. It is the wrong model for what an engine is usually attached to. Almost
+everything an engine drives loads it as **ω²** — a propeller, a cooling fan, a
+vehicle against aerodynamic drag — and that quadratic characteristic is what
+makes a throttle behave like a throttle. Against a constant brake an engine
+either pulls away or stalls; against a quadratic load every throttle opening
+has a speed at which it settles:
+
+```
+light fan   10%: 3644   25%: 5724   50%: 7330   100%: 7900 rpm
+no load     10%: 4741   25%: 6990   50%: 9396   100%: 11109 rpm
+```
+
+The live window therefore drives a fan by default. Neither of these replaces
+M9: full-throttle over-rev is still the tuned pipe's business, and taking the
+load off still lets the engine run away — which is what an unloaded two-stroke
+does.
 
 ### 3.8 Scavenging — the two-stroke's whole problem in three numbers
 
@@ -699,6 +732,28 @@ to zero and fast ones do not depend on the frame rate. This is
 the part that matters — without it 0.001× simply stops.
 
 `speed` spans 10⁻⁴ to 4. Slow motion is the working range (§2.6).
+
+**Resolution is a setting, and what it costs is measured.** The step bound
+decides both accuracy and speed, and §7.6 needs the simulation to keep up with
+a sound card. Three settings, measured with the whole pipeline running —
+simulation, audio, geometry and HUD:
+
+| | Δθ | Δθ burning | realtime @6000 | @9000 | IMEP | peak |
+|---|---|---|---|---|---|---|
+| `:fine` | 0.25° | 0.10° | 0.83× | 0.74× | 5.84 bar | 30.0 bar |
+| `:normal` | 0.50° | 0.20° | **1.84×** | **1.47×** | 5.83 bar | 29.9 bar |
+| `:fast` | 1.00° | 0.40° | 2.45× | 2.27× | 5.80 bar | 29.2 bar |
+
+`:normal` is the default because those numbers say it should be: it is
+indistinguishable from the reference — 0.03% on IMEP, 0.3% on peak pressure,
+nothing at all on the three efficiencies — and two and a half times faster.
+M1's convergence test had already reported this without anyone drawing the
+conclusion: halving the step did not move the answer, which means the step was
+smaller than it needed to be.
+
+**The suite always runs at `:fine`**, so no published figure is ever produced
+at a resolution nobody would publish. A test compares the settings against
+each other, which is what licenses offering the knob at all.
 
 ### 4.4 State, and why it is small
 

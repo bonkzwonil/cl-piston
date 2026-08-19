@@ -46,6 +46,13 @@ mutes, and the HUD says so.")
 (defvar *live-sound* nil)               ; the recorder
 (defvar *live-audio* nil)               ; the sink and its writer thread
 (defvar *live-muted* nil)
+(defvar *live-realtime* 1.0d0
+  "Achieved simulated seconds per real second, smoothed.
+
+Shown on the HUD because it is the one number that says whether the
+engine you are hearing is the engine you are watching.  If the simulation
+cannot keep up, the sound is the first thing to suffer (§7.6), and a
+window that hid that would be lying quietly.")
 (defvar *live-ignition* t)
 (defvar *live-brake* nil)
 (defvar *live-section* t)
@@ -66,6 +73,26 @@ the point: the speed it reaches is a *result* of the friction model
 rather than a number typed in.")
 
 (defparameter *live-brake-torque* 1.5d0)
+
+(defparameter *live-fan-loads*
+  '((:none    0.0d0     "free — it will rev until friction stops it")
+    (:light   3.0d-6    "a light fan")
+    (:normal  5.0d-6    "a scooter's transmission and wheel")
+    (:heavy   8.0d-6    "geared too tall to pull"))
+  "Quadratic load settings, τ = k·ω².
+
+Almost everything an engine actually drives loads it as ω² — a
+propeller, a fan, a vehicle against aerodynamic drag — and that is what
+makes a throttle behave like one.  Against a *constant* brake an engine
+either pulls away or stalls; against a quadratic load every throttle
+opening has a speed it settles at, which is what anyone who has used an
+engine expects.
+
+Without one the engine has nothing to do but accelerate, and does: it
+reached 11 000 rpm at wide open throttle, which is honest for an unloaded
+two-stroke and useless to watch.")
+
+(defvar *live-fan* :light)
 
 ;;; Time compression is read from the *character* rather than the key.
 ;;;
@@ -93,8 +120,22 @@ rather than a number typed in.")
       ((#\r #\R) (setf *live-state* (make-state :engine *live-engine*)))
       ((#\i #\I) (setf *live-ignition* (not *live-ignition*))
                  (format t "~&ignition ~:[off~;on~]~%" *live-ignition*))
+      ((#\l #\L)
+       (let* ((order (mapcar #'first *live-fan-loads*))
+              (next (or (second (member *live-fan* order)) (first order))))
+         (setf *live-fan* next)
+         (format t "~&load: ~a~%" (third (assoc next *live-fan-loads*)))))
       ((#\m #\M) (setf *live-muted* (not *live-muted*))
                  (format t "~&sound ~:[on~;muted~]~%" *live-muted*))
+      ;; Step resolution.  Coarser buys the headroom §7.6 needs to keep
+      ;; the audio real time; §4.3 has what it costs.
+      ((#\k #\K)
+       (let* ((order (mapcar #'first *quality-steps*))
+              (next (or (second (member *simulation-quality* order))
+                        (first order))))
+         (multiple-value-bind (coarse fine) (set-simulation-quality next)
+           (format t "~&resolution ~(~a~): ~,2f deg, ~,2f deg burning~%"
+                   next coarse fine))))
       ;; Number keys set the throttle: 1 is nearly shut, 9 is wide open,
       ;; 0 is closed.  A slider arrives at M8; until then this is the
       ;; control §3.7 actually reads.
@@ -208,7 +249,9 @@ Returns the engine state, so a session can keep poking at it afterwards."
                       ;; interval (§4.3), so the frame rate cannot change
                       ;; what the engine does — only how much of it you
                       ;; see between two pictures.
-                      (let ((audible (and *live-audio* (not *live-muted*)
+                      (let ((sim0 (engine-state-time *live-state*))
+                            (wall0 (glfw:get-time))
+                            (audible (and *live-audio* (not *live-muted*)
                                           (not *live-paused*)
                                           (audio-playable-p *live-speed*))))
                         (unless *live-paused*
@@ -224,7 +267,9 @@ Returns the engine state, so a session can keep poking at it afterwards."
                                  :applied (if *live-drive*
                                               *live-drive-torque* 0.0d0)
                                  :load (if *live-brake*
-                                           *live-brake-torque* 0.0d0))
+                                           *live-brake-torque* 0.0d0)
+                                 :fan (second (assoc *live-fan*
+                                                     *live-fan-loads*)))
                            :on-step (when audible
                                       (lambda (st sdt)
                                         (sound-step *live-sound* engine st sdt
@@ -234,7 +279,17 @@ Returns the engine state, so a session can keep poking at it afterwards."
                                              (sound-drain *live-sound*))
                             ;; keep the recorder from hoarding samples
                             ;; nobody is going to hear
-                            (sound-drain *live-sound*)))
+                            (sound-drain *live-sound*))
+                        ;; What the simulation actually managed, against
+                        ;; the wall clock it had to do it in.
+                        (let ((spent (- (glfw:get-time) wall0)))
+                          (when (> spent 1.0d-6)
+                            (setf *live-realtime*
+                                  (+ (* 0.9d0 *live-realtime*)
+                                     (* 0.1d0 (/ (- (engine-state-time
+                                                     *live-state*)
+                                                    sim0)
+                                                 spent)))))))
                       (destructuring-bind (fw fh) (glfw:get-framebuffer-size)
                         (setf (camera-width *live-camera*) fw
                               (camera-height *live-camera*) fh)
@@ -257,6 +312,9 @@ Returns the engine state, so a session can keep poking at it afterwards."
                                        :brake *live-brake*
                                        :throttle *live-throttle*
                                        :ignition *live-ignition*
+                                       :load-name *live-fan*
+                                       :quality *simulation-quality*
+                                       :realtime *live-realtime*
                                        :sound (cond ((null *live-audio*) "NO SINK")
                                                     (*live-muted* "MUTED")
                                                     ((not (audio-playable-p
