@@ -9,7 +9,7 @@
 (defsystem "cl-piston"
   :description "A two-stroke piston engine, simulated — numeric core."
   :author "Mathias Menzel-Nielsen"
-  :version "0.1.0"                      ; milestone M0 — the stack stands up
+  :version "0.2.0"                      ; milestone M1 — kinematics and dynamics
   :depends-on ()                        ; the core stays dependency-free
   :serial t
   :pathname "src"
@@ -20,7 +20,13 @@
    ;; the *engine* owns — where a port window is, where the crankpin is —
    ;; is expressed in it long before anything is drawn (§4.2).
    (:file "math/vec")
-   (:file "math/mat"))
+   (:file "math/mat")
+   ;; The engine proper.  Order is forced and worth stating: params owns
+   ;; the numbers, geom turns them into positions, areas and volumes, and
+   ;; cycle integrates.  Nothing earlier may refer to anything later.
+   (:file "engine/params")
+   (:file "engine/geom")
+   (:file "engine/cycle"))
   :in-order-to ((test-op (test-op "cl-piston/test"))))
 
 (defsystem "cl-piston/render"
@@ -61,7 +67,10 @@
   :serial t
   :pathname "tests"
   :components ((:file "suite")
-               (:file "math"))
+               (:file "math")
+               ;; M1's acceptance list (§9), and the structural half of
+               ;; §3.12.  No GPU is involved in any of it.
+               (:file "engine"))
   :perform (test-op (o c)
              (symbol-call :fiveam :run!
                           (find-symbol (string :cl-piston) :cl-piston/test))))

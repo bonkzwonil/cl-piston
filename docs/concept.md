@@ -266,11 +266,37 @@ That is the entire simulation state, and it is small enough to log every step
 of a cycle into a ring buffer for the instruments of §5.7 without thinking
 about it.
 
-**Integration.** Fixed step in crank angle, 0.25 °CA nominal, 0.1 °CA through
-combustion. Classical RK4. The choice of crank angle rather than time is what
-makes this stable at any speed: the stiff part of the problem is the pressure
-rise near TDC, which is stiff *in crank angle* and stays exactly as stiff at
-1000 rpm as at 8000, so a step chosen once is right everywhere.
+**Integration.** Classical RK4, in **time**, with the step *bounded* in crank
+angle:
+
+```
+dt = min( dt_max , Δθ_max / ω )   Δθ_max = 0.25 °CA, 0.1 °CA through combustion
+```
+
+The crank-angle bound carries the argument this paragraph was originally
+written around, and that argument is unchanged: the stiff part of the problem
+is the pressure rise near TDC, which is stiff *in crank angle* and stays
+exactly as stiff at 1000 rpm as at 8000, so a bound chosen once is right
+everywhere. Whenever the engine is turning, that bound governs and the
+integrator is stepping in crank angle in all but name.
+
+But crank angle cannot be the integration *variable*, and M1 is where that
+stopped being theoretical. Rewriting §3.9's equation of motion with θ as the
+independent variable gives
+
+```
+dω/dθ = ( τ − ½·(dJ/dθ)·ω² ) / ( J(θ)·ω )
+```
+
+which divides by ω — and ω is exactly zero in the two situations this project
+is *about*: an engine standing still waiting to be kicked, and an engine
+stalling under load (§3.11). A formulation that cannot represent a stopped
+engine is no use to a simulation whose entire interaction is starting one.
+
+Stepping in time costs nothing and removes the singularity, and `dt_max` takes
+over precisely where the crank-angle bound would have been meaningless anyway.
+It also turns out to be where §7.4's audio floor belongs, and to make it
+simpler than it looked — see there.
 
 ### 3.5 Combustion — the Wiebe function, and why the throttle feels like one
 
@@ -573,8 +599,9 @@ service of four widgets.
 
 ### 4.3 The clock
 
-Fixed **crank-angle** step (§3.4), and the window converts wall-clock time
-into crank angle:
+Steps are taken in time and **bounded** in crank angle (§3.4 — it is that way
+round rather than a fixed crank-angle step, and §3.4 says why). The window
+converts wall-clock time into crank angle:
 
 ```
 Δθ = ω · Δt_wall · speed        steps = floor(carry += Δθ/Δθ_step)
@@ -956,17 +983,20 @@ is proportional to engine speed. At 0.25 °CA and 7000 rpm that is 168 000
 steps per second — comfortably above audio. At 1500 rpm it is 36 000, which
 is **below 48 kHz**, and the audio would alias badly.
 
-So the audio requirement puts a floor under the integration step:
+So the audio requirement puts a floor under the integration step. Because
+§3.4 steps in time with a crank-angle *bound*, that floor is simply the other
+half of the same expression, and needs no rpm-dependent formula at all:
 
 ```
-Δθ ≤ min( Δθ_nominal, 6·rpm / f_audio_min )
+dt = min( dt_max , Δθ_max / ω )        with  dt_max = 1/96 000 s
 ```
 
-With `f_audio_min = 96 kHz` (2× oversampled), idle at 1500 rpm needs
-0.094 °CA. That costs nothing, because idle is exactly where the compute
-headroom is. It is a pleasing piece of design pressure: **the requirement to
-hear the engine sets a lower bound on how well it must be integrated**, and
-the bound is tightest where the engine is turning slowest.
+At 7000 rpm the crank-angle bound governs and the engine is oversampled for
+audio anyway; at idle `dt_max` governs and guarantees the rate. It costs
+nothing, because idle is exactly where the compute headroom is. It is a
+pleasing piece of design pressure: **the requirement to hear the engine sets a
+lower bound on how well it must be integrated**, and the bound binds where the
+engine is turning slowest.
 
 From the oversampled stream, a decimating low-pass gets to 48 kHz. The
 low-pass is not optional — port opening and blowdown are near-discontinuities
@@ -1131,12 +1161,41 @@ test that will follow it into `engine/geom.lisp` at M1 — the distance from
 crankpin to piston pin is the conrod length at every angle, which is what says
 the closed form is a crank-slider at all.
 
-**M1 — kinematics and dynamics, no combustion.** `engine/params`,
+**M1 — kinematics and dynamics, no combustion. ✅ done.** `engine/params`,
 `engine/geom`, the port area tables, and the §3.9 equation of motion with gas
 forces stubbed to atmosphere. *Ends when:* closed-form kinematics match
 numeric differentiation; a motored cycle conserves energy; flywheel coast-down
 matches the analytic solution of the friction model; port timings derived from
 geometry match §3.1's table. **No GL, no sound, no GPU.**
+
+Verified: core suite 4330 checks green, all four criteria among them. The
+engine the parameter block describes comes out at 49.26 cm³, trapped CR 7.50
+against geometric 11.75 — a ratio of 1.567, which is the "about 1.6" §3.1
+claims — and mean piston speed 9.15 m/s at 7000 rpm. Port *heights* are
+primary and the timings §3.1 publishes are what they come out as: exhaust
+94.9°, transfer 119.9°, inlet 290.1° to 69.9°, blowdown 25.0°.
+
+Three things came out of building it.
+
+**Crank angle cannot be the integration variable.** Written up in §3.4 above,
+and the substantive change this milestone made to the design. The consolation
+is that it made §7.4 simpler rather than harder.
+
+**A stiction guard swallowed the friction it was meant to sit beside.** The
+Coulomb branch of the friction model triggers below 10⁻⁴ rad/s, and as first
+written it triggered whether or not there *was* a breakaway torque — so a
+purely viscous engine, which is what the analytic coast-down test uses, lost
+its viscous term at low speed and coasted forever at a whisker above zero.
+Guarding the branch on a non-zero static torque fixes it. Found because the
+acceptance test had a closed form to disagree with, which is the argument for
+choosing tests that have one.
+
+**The energy test was checked for teeth by breaking the physics on purpose.**
+§3.9's `½·(dJ/dθ)·ω²` term is the easiest thing in the project to leave out:
+the equation looks complete without it, and dropping it produces a perfectly
+plausible constant ω. Deleting it from a scratch copy drifts the energy by
+0.98% over thirteen revolutions and turns the suite red — so the test does
+what its docstring claims, and that is now known rather than hoped.
 
 **M2 — the renderer and the window.** Procedural meshes, orbit camera, section
 plane, shading, GLFW window, the clock. Drag the flywheel and watch the

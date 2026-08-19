@@ -37,26 +37,51 @@ the mesh builder and the flow solver.
 
 ## Where it is
 
-**M0 — the stack stands up. ✅ done.**
+**M0 — the stack stands up. ✅ done.** Six ASDF systems with the numeric core
+dependency-free. A headless GL 4.5 core context through EGL draws a real GLSL
+450 frame and writes a PNG; a synthesised tone goes out through PulseAudio and
+lands in a WAV whose spectrum the suite measures. `vec3`/`mat4`/quaternions
+written rather than depended upon, pinned by identities.
 
-Six ASDF systems, the numeric core dependency-free. A headless GL 4.5 core
-context through EGL draws a real GLSL 450 frame into a multisampled FBO and
-writes a PNG; a synthesised tone goes out through PulseAudio and lands in a
-WAV that the suite measures the spectrum of. `vec3`/`mat4`/quaternions are
-written rather than depended upon, and pinned by identities.
+**M1 — kinematics and dynamics. ✅ done.** The engine exists as numbers.
+`engine/params` is the one block everything derives from; `engine/geom` turns
+it into piston positions, cylinder and crankcase volumes and port *areas*; and
+`engine/cycle` integrates §3.9's equation of motion, in which the effective
+inertia depends on crank angle because the piston is being accelerated and
+decelerated twice per revolution. No combustion, no GL, no sound.
+
+The engine that falls out of the parameter block:
+
+```
+bore x stroke   40.0 x 39.2 mm      displacement    49.26 cm3
+rod / lambda    80.0 mm / 0.2450    clearance vol    4.582 cm3
+CR trapped      7.50 : 1            CR geometric    11.75 : 1  (ratio 1.567)
+crankcase       123.2 cm3, CCR 1.40 mean pist speed  9.15 m/s at 7000 rpm
+
+port          opens   closes  duration   full area
+exhaust        94.9°   265.1°   170.2°     292.3 mm2
+transfer      119.9°   240.1°   120.2°     192.5 mm2
+inlet         290.1°    69.9°   139.7°     272.3 mm2
+blowdown       25.0°
+```
+
+Port *heights* are the primary numbers and every timing above is derived from
+them — which is the right way round, because a port height is a dimension on a
+drawing and a timing is a consequence of it.
 
 Verified on this machine:
 
 | | |
 |---|---|
-| core suite | 2073 checks, no GPU and no sound card |
+| core suite | 4330 checks, no GPU and no sound card |
 | audio suite | 37 checks, no sound card opened |
-| render suite | 1109 checks on **both** backends — GL 4.5.0 NVIDIA 580.159.04 / RTX 3070, and GL 4.5 core Mesa 26.0.2 llvmpipe in software — nothing skipped on either |
+| render suite | 25 checks on **both** backends — GL 4.5.0 NVIDIA 580.159.04 / RTX 3070, and GL 4.5 core Mesa 26.0.2 llvmpipe in software — nothing skipped on either |
 | `make smoke` | `out/m0-smoke.png`, 720×900 |
 | `make tone` | 439.9 Hz measured against 440.0 asked, played through PulseAudio |
 
-Next: **M1**, the kinematics and dynamics, with no combustion and no GL at
-all.
+Next: **M2**, the 3D renderer and the window — procedural meshes built from
+the parameter block above, an orbit camera and a section plane. The first time
+you can watch the mechanism turn.
 
 ## Running it
 
