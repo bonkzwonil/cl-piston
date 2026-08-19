@@ -353,12 +353,23 @@ jobs:
           # working directory is on the loader's search path; putting it on
           # PATH as well costs nothing and removes the question.
           $env:PATH = "$PWD;$env:PATH"
-          # Say where ASDF is looking before asking it to find anything, so
-          # that a search-path problem names itself instead of arriving as
-          # "system not found" three lines into a backtrace.
+          # Say where ASDF is looking, and check the .asd is *there* — with
+          # PROBE-FILE, not ASDF:FIND-SYSTEM.
+          #
+          # FIND-SYSTEM looks like the better check and is a trap.  Finding
+          # a system loads its .asd, and cl-piston.asd declares
+          # `:defsystem-depends-on ("cl-piston-gl-preload")`, which ASDF
+          # honours immediately — so the file cannot be read at all until
+          # cffi is loadable.  On a cold runner cffi is not on disk yet:
+          # Quicklisp downloads a dist system when something asks for it
+          # inside QUICKLOAD, and a bare FIND-SYSTEM is outside that.  The
+          # probe intended to make failures self-naming was therefore the
+          # only thing failing.  PROBE-FILE answers the question actually
+          # being asked — is the checkout on the search path — and reads
+          # nothing.
           sbcl --non-interactive `
             --eval '(format t "~&CL_SOURCE_REGISTRY = ~s~%" (uiop:getenv "CL_SOURCE_REGISTRY"))' `
-            --eval '(unless (asdf:find-system "cl-piston" nil) (format *error-output* "~&cl-piston.asd is not on the source registry~%") (uiop:quit 1))' `
+            --eval '(unless (probe-file (merge-pathnames "cl-piston.asd" (uiop:getcwd))) (format *error-output* "~&no cl-piston.asd in ~a~%" (uiop:getcwd)) (uiop:quit 1))' `
             --eval '(ql:quickload :cl-piston/app-test :silent t)' `
             --eval '(uiop:quit (if (fiveam:run! (quote cl-piston/app-test::app)) 0 1))'
 

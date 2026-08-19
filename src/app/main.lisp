@@ -79,7 +79,7 @@ Installed as an SBCL init hook by scripts/build-binary.lisp."
   ;; cl-opengl's library is opened (§5.8).  A machine with no libEGL runs
   ;; the shipped binary perfectly well — the window's GL comes from GLFW
   ;; and never touches EGL — so a failure here is not worth a word.
-  (ignore-errors (cl-piston-gl:preload-driver-gl))
+  (ignore-errors (cl-piston-gl:preload-driver-gl :quiet t))
   (setf *missing-libraries* '())
   (dolist (name *reopen-libraries*)
     (handler-case (cffi:load-foreign-library name)
