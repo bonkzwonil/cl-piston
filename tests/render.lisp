@@ -90,49 +90,6 @@ wrong in a consistent way produces files that only this project can read."
     (is (= #xCBF43926 (pist:crc32 check)))
     (is (= #x024D0127 (pist:adler32 abc)))))
 
-;;; -------------------------------------------------- the crank-slider
-;;;
-;;; SMOKE-PISTON-DESCENT is M1's function living in M0's file (§3.2), and
-;;; it is the one piece of real model in the acceptance frame.  It gets a
-;;; real test now rather than when it moves, because the identity below
-;;; is what says the closed form is a crank-slider at all.
-
-(test crank-slider-keeps-the-rod-the-right-length
-  "The invariant that defines the mechanism: the distance from crankpin
-to piston pin is the conrod length, at every crank angle.  A sign error
-in the obliquity term breaks this and nothing else visibly."
-  (let ((r 19.6d0) (l 80.0d0))
-    (dotimes (i 360)
-      (let ((theta (* 2 pi (/ i 360.0d0))))
-        (multiple-value-bind (descent pin-y cx cy)
-            (pist:smoke-piston-descent theta :r r :l l)
-          (declare (ignore descent))
-          (is-about l (sqrt (+ (* cx cx) (expt (- pin-y cy) 2))) 1d-9))))))
-
-(test crank-slider-hits-tdc-and-bdc
-  "Descent is zero at TDC and the full stroke at BDC, and never leaves
-that range in between."
-  (let* ((r 19.6d0) (l 80.0d0) (stroke (* 2 r)))
-    (is-about 0.0d0 (pist:smoke-piston-descent 0.0d0 :r r :l l) 1d-12)
-    (is-about stroke (pist:smoke-piston-descent pi :r r :l l) 1d-12)
-    (dotimes (i 720)
-      (let ((s (pist:smoke-piston-descent (* 2 pi (/ i 720.0d0)) :r r :l l)))
-        (is-true (and (<= -1d-12 s) (<= s (+ stroke 1d-12)))
-                 "descent ~a is outside [0, ~a]" s stroke)))))
-
-(test crank-slider-is-asymmetric-about-mid-stroke
-  "Rod obliquity is the whole reason a piston is not a sine wave: it
-spends less time near BDC than near TDC.  At 90° after TDC the piston is
-already *past* half stroke, and by a margin that is a function of r/l."
-  (let* ((r 19.6d0) (l 80.0d0)
-         (half (/ (* 2 r) 2))
-         (at90 (pist:smoke-piston-descent (/ pi 2) :r r :l l)))
-    (is-true (> at90 half)
-             "descent at 90 deg = ~,3f should exceed half stroke ~,3f"
-             at90 half)
-    ;; and the size of that excess is l(1 - sqrt(1 - (r/l)^2))
-    (is-about (* l (- 1 (sqrt (- 1 (expt (/ r l) 2))))) (- at90 half) 1d-9)))
-
 ;;; ---------------------------------------------------------------- GL
 ;;;
 ;;; From here on a context is needed.  Each test asks for one and skips

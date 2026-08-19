@@ -27,6 +27,37 @@
    #:quat #:q #:q-identity #:q-from-axis-angle #:q-mul #:q-normalize
    #:q-conjugate #:q-rotate-vector
 
+   ;; engine/params — §3.1, the one block everything derives from
+   #:engine #:make-engine #:*engine* #:engine-name
+   #:engine-bore #:engine-stroke #:engine-rod #:engine-crank-radius
+   #:engine-rod-ratio #:engine-piston-area #:engine-swept-volume
+   #:engine-clearance-volume #:engine-crankcase-volume
+   #:engine-trapped-cr #:engine-geometric-cr #:engine-crankcase-cr
+   #:engine-recip-mass #:engine-flywheel-inertia #:engine-ports
+   #:engine-friction-static #:engine-friction-viscous #:engine-friction-windage
+   #:engine-displacement-cc #:mean-piston-speed
+   #:port #:make-port #:default-ports #:port-of
+   #:port-name #:port-kind #:port-threshold #:port-height #:port-width
+   #:port-corner #:port-count #:port-cd #:port-full-area
+   ;; engine/geom — §3.2 kinematics, §3.3 ports as areas
+   #:pin-height #:piston-descent #:piston-descent-rate #:piston-descent-accel
+   #:rod-angle #:piston-velocity #:piston-acceleration
+   #:crank-angle-at-descent
+   #:cylinder-volume #:crankcase-volume-at #:trapped-volume
+   #:port-uncovered-depth #:port-area-at-depth #:port-width-at-depth
+   #:port-area #:port-open-p #:port-timing #:blowdown-angle
+   #:port-table #:make-port-table #:port-table-area #:make-port-tables
+   #:port-table-n #:port-table-areas #:port-table-port
+   ;; engine/cycle — §3.9 the equation of motion, and the step
+   #:*max-crank-step* #:*max-time-step* #:+atmosphere+
+   #:engine-state #:make-state #:engine-state-theta #:engine-state-omega
+   #:engine-state-time #:engine-state-revolutions #:state-rpm
+   #:rpm->omega #:omega->rpm
+   #:effective-inertia #:inertia-gradient #:kinetic-energy
+   #:gas-force #:gas-torque #:side-thrust #:rod-force
+   #:friction-torque #:net-torque #:state-derivative
+   #:choose-dt #:step-engine! #:run-engine!
+
    ;; render/png (system cl-piston/render)
    #:write-png #:crc32 #:adler32
    ;; render/egl
@@ -41,7 +72,7 @@
    #:bind-offscreen #:read-offscreen #:capture-offscreen
    #:compile-shader #:link-program
    ;; render/smoke — the M0 acceptance frame, deleted at M2
-   #:draw-smoke-frame #:render-smoke-png #:m0-smoke #:smoke-piston-descent
+   #:draw-smoke-frame #:render-smoke-png #:m0-smoke #:smoke-mechanism-mm
 
    ;; audio/wav — the PNG writer's twin (system cl-piston/audio)
    #:+sample-rate+ #:write-wav #:read-wav

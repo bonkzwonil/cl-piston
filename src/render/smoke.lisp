@@ -13,10 +13,14 @@
 ;;;; judgeable by eye and not only by pixel statistics.
 ;;;;
 ;;;; One thing here is real, and deliberately so.  The piston is not
-;;;; placed by hand: SMOKE-PISTON-DESCENT below is §3.2's crank-slider,
-;;;; and the shader is handed a position it did not compute.  That is the
-;;;; §2.1 boundary — model computes, shader draws — exercised on the first
-;;;; day, so that the habit is in place before there is anything at stake.
+;;;; placed by hand: its position comes from engine/geom.lisp — §3.2's
+;;;; crank-slider, on the engine in §3.1's parameter block — and the
+;;;; shader is handed a position it did not compute.  That is the §2.1
+;;;; boundary, model computes and shader draws.
+;;;;
+;;;; At M0 this file carried its own copy of that formula, because there
+;;;; was no engine module yet.  M1 deleted the copy.  The tests that went
+;;;; with it moved to tests/engine.lisp, where they now guard the real one.
 ;;;;
 ;;;; Everything else is a drawing.  Port heights are plausible numbers
 ;;;; typed into a shader, there is no gas and nothing moves under its own
@@ -25,21 +29,19 @@
 
 (in-package #:cl-piston)
 
-(defun smoke-piston-descent (theta &key (r 19.6d0) (l 80.0d0))
-  "Piston descent from TDC in millimetres at crank angle THETA (radians).
+(defun smoke-mechanism-mm (theta &optional (e *engine*))
+  "(values pin-y crankpin-x crankpin-y), millimetres, in a frame whose
+origin is the crank axis and whose +y runs up the cylinder.
 
-§3.2's closed form:  s = r(1 − cos θ) + l(1 − √(1 − (r/l)²sin²θ)).
-
-Returns (values descent pin-y crankpin-x crankpin-y), all in millimetres
-in a frame whose origin is the crank axis and whose +y is up the cylinder.
-This function is M1's, and lives here only until M1 exists — at which
-point engine/geom.lisp owns it and this copy goes with the rest of the
-file."
-  (let* ((theta (float theta 1.0d0))
-         (s (sin theta))
-         (root (sqrt (- (* l l) (* r r s s))))
-         (pin-y (+ (* r (cos theta)) root)))
-    (values (- (+ r l) pin-y) pin-y (* r s) (* r (cos theta)))))
+A unit conversion and nothing else.  The geometry is engine/geom.lisp's;
+this exists because the shader below is drawn in millimetres and the
+model is in metres, and §3.1 is emphatic that the conversion happens in
+exactly one place per consumer rather than being sprinkled about."
+  (let ((r (* 1.0d3 (engine-crank-radius e)))
+        (theta (float theta 1.0d0)))
+    (values (* 1.0d3 (pin-height e theta))
+            (* r (sin theta))
+            (* r (cos theta)))))
 
 (defparameter *smoke-vertex-glsl* "#version 450 core
 // Fullscreen triangle from gl_VertexID alone: no vertex buffer, no
@@ -188,8 +190,7 @@ times per test run, and a renderer that caches programs is M2's problem."
   (declare (type offscreen o))
   (let ((prog (link-program *smoke-vertex-glsl* *smoke-fragment-glsl*)))
     (unwind-protect
-         (multiple-value-bind (descent pin-y cx cy) (smoke-piston-descent theta)
-           (declare (ignore descent))
+         (multiple-value-bind (pin-y cx cy) (smoke-mechanism-mm theta)
            (bind-offscreen o)
            (gl:disable :depth-test)
            (gl:clear-color 0.0 0.0 0.0 1.0)
