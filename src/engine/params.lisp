@@ -221,6 +221,20 @@ open-area curve must converge to and a test compares the two."
   (web-width 0.0d0 :type f64)
   (crankpin-radius 0.0d0 :type f64)
   (journal-radius 0.0d0 :type f64)
+  ;; --- the ancillaries (§5.9).  Three of the four are geometry with a
+  ;; job: the plug's gap is where §3.5's kernel starts, the stub is what
+  ;; M9's expansion chamber bolts to and its length is part of the tuned
+  ;; system, and the carburettor's bore is already in the physics above.
+  (plug-thread 0.0d0 :type f64)         ; M14 across the thread
+  (plug-reach 0.0d0 :type f64)          ; thread length into the head
+  (plug-hex 0.0d0 :type f64)            ; across the flats
+  (plug-body 0.0d0 :type f64)           ; hex to insulator shoulder
+  (plug-insulator 0.0d0 :type f64)      ; ceramic above the hex
+  (plug-gap 0.0d0 :type f64)            ; electrode gap
+  (exhaust-stub-length 0.0d0 :type f64)
+  (exhaust-stub-bore 0.0d0 :type f64)
+  (carburettor-length 0.0d0 :type f64)
+  (magneto-radius 0.0d0 :type f64)
   ;; The three ports by name, so the hot path does not search a list for
   ;; them.  PORT-OF still works and is what reads well; these are what the
   ;; derivative uses.
@@ -259,6 +273,10 @@ open-area curve must converge to and a test compares the two."
           (flywheel-radius-mm 55.0d0) (flywheel-width-mm 22.0d0)
           (web-radius-mm 26.0d0) (web-width-mm 12.0d0)
           (crankpin-radius-mm 8.0d0) (journal-radius-mm 9.0d0)
+          (plug-thread-mm 14.0d0) (plug-reach-mm 12.7d0) (plug-hex-mm 20.8d0)
+          (plug-body-mm 12.0d0) (plug-insulator-mm 30.0d0) (plug-gap-mm 0.7d0)
+          (exhaust-stub-length-mm 62.0d0) (exhaust-stub-bore-mm 23.0d0)
+          (carburettor-length-mm 46.0d0) (magneto-radius-mm 15.0d0)
           (ports nil))
   "Build an engine from §3.1's table, in the units it is written in.
 
@@ -324,13 +342,36 @@ different engine from the one the box claims."
      :fin-radius (funcall mm fin-radius-mm)
      :fin-count fin-count
      :deck-height deck
-     :head-height (+ crown-tdc 0.008d0)
+     ;; The head's thickness is derived from **where the electrode has to
+     ;; end up**, which is the only way round that works.
+     ;;
+     ;; It was eight millimetres — roughly the depth of the combustion
+     ;; chamber, and a chamber is not a casting.  Threading a real
+     ;; half-inch-reach plug through that put the electrode four
+     ;; millimetres *below* the crown at top dead centre, where the piston
+     ;; would have hit it on the first revolution.  Making the head thicker
+     ;; by a guess then buried the electrode in the casting instead.
+     ;;
+     ;; So: put the electrode a little way down into the chamber, and let
+     ;; the casting be however thick the plug's reach then requires.
+     :head-height (+ crown-tdc (* 0.6d0 (/ clearance area))
+                     (funcall mm plug-reach-mm))
      :flywheel-radius (funcall mm flywheel-radius-mm)
      :flywheel-width (funcall mm flywheel-width-mm)
      :web-radius (funcall mm web-radius-mm)
      :web-width (funcall mm web-width-mm)
      :crankpin-radius (funcall mm crankpin-radius-mm)
      :journal-radius (funcall mm journal-radius-mm)
+     :plug-thread (funcall mm plug-thread-mm)
+     :plug-reach (funcall mm plug-reach-mm)
+     :plug-hex (funcall mm plug-hex-mm)
+     :plug-body (funcall mm plug-body-mm)
+     :plug-insulator (funcall mm plug-insulator-mm)
+     :plug-gap (funcall mm plug-gap-mm)
+     :exhaust-stub-length (funcall mm exhaust-stub-length-mm)
+     :exhaust-stub-bore (funcall mm exhaust-stub-bore-mm)
+     :carburettor-length (funcall mm carburettor-length-mm)
+     :magneto-radius (funcall mm magneto-radius-mm)
      :exhaust-port exhaust
      :transfer-port (find :transfer ports :key #'port-name)
      :inlet-port (find :inlet ports :key #'port-name)
@@ -449,6 +490,36 @@ compare it against: at the inlet's threshold descent the two must be
 equal, because they are the same edge of the same piece of metal."
   (declare (type engine e) (type f64 theta))
   (- (crown-tdc-height e) (piston-descent e theta) (engine-piston-length e)))
+
+(defun chamber-height (e)
+  "Top of the *gas* in the cylinder, metres — the roof of the combustion
+chamber, not the top of the head casting.
+
+The two are different and conflating them cost a plug that fouled the
+piston.  The chamber's depth is the clearance volume over the bore area,
+which is where §3.1's number physically goes; everything above that is
+metal with a plug threaded through it."
+  (declare (type engine e))
+  (+ (crown-tdc-height e)
+     (/ (engine-clearance-volume e) (engine-piston-area e))))
+
+(defun electrode-position (e)
+  "Where the spark happens, in the section plane: (values x y).
+
+**Physics, not decoration.**  §3.5 fires a spark here and §5.5's flame
+kernel grows from here rather than from the middle of the chamber, so the
+plug's model at M4.1 and the flame's origin at M4 have to be the same
+point — which they are, because both read this."
+  (declare (type engine e))
+  (values 0.0d0 (- (engine-head-height e) (engine-plug-reach e))))
+
+(defun electrode-clears-the-piston-p (e)
+  "Whether the plug's electrode is inside the chamber rather than in the
+piston's way or buried in the casting.  Checked by the suite."
+  (declare (type engine e))
+  (multiple-value-bind (x y) (electrode-position e)
+    (declare (ignore x))
+    (and (> y (crown-tdc-height e)) (< y (chamber-height e)))))
 
 (defun mean-piston-speed (e rpm)
   "2·S·n, m/s.  The oldest sanity check in engine design: a number much

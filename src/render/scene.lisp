@@ -21,7 +21,9 @@
   (ebo 0 :type unsigned-byte)
   (count 0 :type fixnum)                ; indices, not triangles
   (albedo (v3 0.6 0.6 0.6) :type vec3)
-  (gloss 0.5f0 :type f32)
+  (gloss 0.5f0 :type f32)                ; roughness, 0 mirror to 1 matte
+  (metal 1.0f0 :type f32)
+  (cast 0.3f0 :type f32)
   ;; Radius at which this part's rim marks reach full scale, metres, or 0
   ;; for a part that carries none.  Only the axisymmetric parts need them
   ;; — see the commentary in the fragment shader.
@@ -43,9 +45,16 @@
   (gas-tex 0 :type unsigned-byte)
   (gas-w 0 :type fixnum)
   (gas-h 0 :type fixnum)
-  (gas-scratch nil :type (or null f32v)))
+  (gas-scratch nil :type (or null f32v))
+  ;; §5.9's ambient occlusion.  Allocated on first use and reallocated
+  ;; when the viewport changes, because the window is resizable and the
+  ;; gallery draws at half a dozen different sizes from one scene.
+  (depth-program 0 :type unsigned-byte)
+  (ao-program 0 :type unsigned-byte)
+  (ao nil :type (or null ao-target)))
 
-(defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0))
+(defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0)
+                                                 (metal 1.0) (cast 0.3))
   "Put M on the GPU.  Requires a current context."
   (declare (type mesh m))
   (let ((vao (gl:gen-vertex-array))
@@ -74,27 +83,51 @@
     (%make-scene-part :name (mesh-name m) :vao vao :vbo vbo :ebo ebo
                       :count (length idx) :albedo albedo
                       :gloss (float gloss 1.0f0) :matrix-fn matrix-fn
-                      :mark (float mark 1.0f0))))
+                      :mark (float mark 1.0f0)
+                      :metal (float metal 1.0f0) :cast (float cast 1.0f0))))
 
 (defparameter *materials*
-  ;; name        albedo r g b        gloss
-  '((:crankcase  0.40 0.42 0.45      0.20)
-    (:barrel     0.52 0.54 0.57      0.28)
-    (:head       0.46 0.48 0.52      0.30)
-    (:piston     0.74 0.75 0.78      0.72)
-    (:rod        0.62 0.64 0.68      0.65)
-    (:crank      0.50 0.52 0.56      0.55)
-    (:flywheel   0.33 0.34 0.38      0.40))
-  "One entry per part.  Deliberately all grey: the engine is aluminium and
-steel and pretending otherwise would be the first lie the picture told.
-Legibility comes from the rim light in the fragment shader and from the
-section, not from colouring parts to tell them apart.")
+  ;;  name             albedo r g b        rough  metal  cast
+  '((:crankcase        0.44 0.45 0.47      0.86   1.00   1.00)
+    (:barrel           0.50 0.51 0.54      0.78   1.00   0.90)
+    (:head             0.53 0.54 0.57      0.62   1.00   0.65)
+    (:piston           0.72 0.72 0.74      0.34   1.00   0.12)
+    (:rod              0.58 0.59 0.62      0.42   1.00   0.20)
+    (:crank            0.60 0.61 0.65      0.26   1.00   0.05)
+    (:flywheel         0.38 0.38 0.41      0.64   1.00   0.70)
+    (:plug             0.66 0.67 0.70      0.30   1.00   0.05)
+    (:exhaust-stub     0.46 0.44 0.42      0.58   1.00   0.45)
+    (:carburettor      0.52 0.51 0.48      0.52   1.00   0.60)
+    (:throttle-slide   0.78 0.79 0.82      0.10   1.00   0.00)
+    (:magneto          0.26 0.25 0.27      0.74   0.20   0.55))
+  "Albedo, roughness, metalness and *cast fraction* per part.
+
+Still one entry per part rather than a texture, and that is the right
+resolution for a machine whose parts are each made of one thing.  What
+changed at M4.1 is that they are no longer all the same entry.
+
+**Roughness is what separates them**, not colour.  An engine is aluminium
+and steel throughout, so tinting parts to tell them apart would be the lie
+§5.9 warned about; but sand-cast aluminium and a machined crown genuinely
+scatter light differently, and that difference is information the engine
+was already carrying and the picture was throwing away.
+
+**Cast fraction** is the third axis and the one that does most of the
+work.  On an engine the material is largely *where the finish is*: the
+same alloy sand-cast, honed and machined looks like three things.  It
+perturbs the normal with a little value noise, which is what a sand-cast
+surface does to a reflection and what a machined one does not.
+
+Metalness is 1.0 almost everywhere because almost everything here is
+metal.  The magneto is the exception — it is mostly windings and lacquer.")
 
 (defun %material (name)
+  "(values albedo roughness metalness cast)."
   (let ((m (assoc name *materials*)))
     (if m
-        (values (v3 (second m) (third m) (fourth m)) (fifth m))
-        (values (v3 0.6 0.6 0.6) 0.4))))
+        (values (v3 (second m) (third m) (fourth m))
+                (fifth m) (sixth m) (seventh m))
+        (values (v3 0.6 0.6 0.6) 0.5 1.0 0.3))))
 
 (defun setup-gas (s field)
   "The quad the gas is painted on, and the texture it is painted from."
@@ -216,6 +249,9 @@ check next rather than at the one that caused it."
             :background-program (link-program *background-vertex-glsl*
                                               *background-fragment-glsl*)
             :gas-program (link-program *gas-vertex-glsl* *gas-fragment-glsl*)
+            :depth-program (link-program *depth-vertex-glsl*
+                                         *depth-fragment-glsl*)
+            :ao-program (link-program *ao-vertex-glsl* *ao-fragment-glsl*)
             :empty-vao (gl:gen-vertex-array))))
     (setup-gas s (make-charge-field e))
     (setf (scene-parts s)
@@ -228,10 +264,17 @@ check next rather than at the one that caused it."
                            (list (make-flywheel-mesh e) #'crank-matrix
                                  (engine-flywheel-radius e))
                            (list (make-rod-mesh e) #'rod-matrix 0.0)
-                           (list (make-piston-mesh e) #'piston-matrix 0.0))
-                collect (multiple-value-bind (albedo gloss)
+                           (list (make-piston-mesh e) #'piston-matrix 0.0)
+                           ;; §5.9's ancillaries
+                           (list (make-plug-mesh e) #'static-matrix 0.0)
+                           (list (make-exhaust-stub-mesh e) #'static-matrix 0.0)
+                           (list (make-carburettor-mesh e) #'static-matrix 0.0)
+                           (list (make-throttle-slide-mesh e)
+                                 #'throttle-slide-matrix 0.0)
+                           (list (make-magneto-mesh e) #'static-matrix 0.0))
+                collect (multiple-value-bind (albedo rough metal cast)
                             (%material (mesh-name mesh))
-                          (upload-mesh mesh albedo gloss fn mark))))
+                          (upload-mesh mesh albedo rough fn mark metal cast))))
     s))
 
 (defun destroy-scene (s)
@@ -242,6 +285,11 @@ check next rather than at the one that caused it."
   (gl:delete-program (scene-solid-program s))
   (gl:delete-program (scene-background-program s))
   (gl:delete-program (scene-gas-program s))
+  (gl:delete-program (scene-depth-program s))
+  (gl:delete-program (scene-ao-program s))
+  (when (scene-ao s)
+    (destroy-ao-target (scene-ao s))
+    (setf (scene-ao s) nil))
   (gl:delete-vertex-arrays (list (scene-gas-vao s)))
   (gl:delete-buffers (list (scene-gas-vbo s)))
   (gl:delete-textures (list (scene-gas-tex s)))
@@ -265,7 +313,87 @@ check next rather than at the one that caused it."
     (when (>= loc 0)
       (gl:uniformf loc (v3x v) (v3y v) (v3z v)))))
 
-(defun draw-engine (s e theta camera &key section charge state)
+(defun %draw-depth-only (s e theta throttle section viewproj)
+  "The prepass.  Same geometry, same camera, same clip plane, no
+fragment work."
+  (let ((prog (scene-depth-program s)))
+    (gl:use-program prog)
+    (%uniform-matrix prog "u_viewproj" viewproj)
+    (let ((loc (gl:get-uniform-location prog "u_section")))
+      (when (>= loc 0)
+        (gl:uniformf loc 0.0 0.0 1.0 (float (or section 1.0d3) 1.0f0))))
+    (dolist (p (scene-parts s))
+      (%uniform-matrix prog "u_model"
+                       (funcall (scene-part-matrix-fn p) e theta throttle))
+      (gl:bind-vertex-array (scene-part-vao p))
+      (%gl:draw-elements :triangles (scene-part-count p)
+                         :unsigned-int (cffi:null-pointer)))
+    (gl:bind-vertex-array 0)))
+
+(defun %render-ao (s e theta camera throttle section viewport)
+  "Fill the scene's AO texture for this frame and leave the caller's
+framebuffer and viewport exactly as they were.  Returns the target."
+  (destructuring-bind (vx vy vw vh) viewport
+    (let ((a (scene-ao s))
+          (fbo (gl:get-integer :draw-framebuffer-binding)))
+      (when (and a (or (/= (ao-target-width a) vw)
+                       (/= (ao-target-height a) vh)))
+        (destroy-ao-target a)
+        (setf a nil (scene-ao s) nil))
+      (unless a
+        (setf a (make-ao-target vw vh)
+              (scene-ao s) a))
+
+      ;; Depth prepass.
+      (gl:bind-framebuffer :framebuffer (ao-target-depth-fbo a))
+      (gl:viewport 0 0 vw vh)
+      (gl:clear-depth 1.0)
+      (gl:enable :depth-test)
+      (gl:depth-mask t)
+      (gl:depth-func :less)
+      (gl:clear :depth-buffer)
+      (if section
+          (%gl:enable +gl-clip-distance0+)
+          (%gl:disable +gl-clip-distance0+))
+      (%draw-depth-only s e theta throttle section
+                        (m4* (camera-projection-matrix camera)
+                             (camera-view-matrix camera)))
+      (%gl:disable +gl-clip-distance0+)
+
+      ;; The estimate itself.  No depth, no blend — one value per pixel.
+      (gl:bind-framebuffer :framebuffer (ao-target-ao-fbo a))
+      (gl:viewport 0 0 vw vh)
+      (gl:disable :depth-test)
+      (let ((prog (scene-ao-program s)))
+        (gl:use-program prog)
+        (gl:active-texture :texture0)
+        (gl:bind-texture :texture-2d (ao-target-depth-tex a))
+        (let ((loc (gl:get-uniform-location prog "u_depth")))
+          (when (>= loc 0) (gl:uniformi loc 0)))
+        (let ((loc (gl:get-uniform-location prog "u_viewport")))
+          (when (>= loc 0)
+            (gl:uniformf loc (float vw 1.0f0) (float vh 1.0f0))))
+        (let ((loc (gl:get-uniform-location prog "u_near")))
+          (when (>= loc 0) (gl:uniformf loc (camera-near camera))))
+        (let ((loc (gl:get-uniform-location prog "u_far")))
+          (when (>= loc 0) (gl:uniformf loc (camera-far camera))))
+        (let ((loc (gl:get-uniform-location prog "u_proj")))
+          (when (>= loc 0)
+            (gl:uniformf loc (/ 1.0f0 (tan (* 0.5f0 (camera-fovy camera)))))))
+        (let ((loc (gl:get-uniform-location prog "u_radius")))
+          (when (>= loc 0) (gl:uniformf loc (float *ao-radius* 1.0f0))))
+        (gl:bind-vertex-array (scene-empty-vao s))
+        (gl:draw-arrays :triangles 0 3)
+        (gl:bind-vertex-array 0))
+      (gl:enable :depth-test)
+
+      (gl:bind-framebuffer :framebuffer fbo)
+      (gl:viewport vx vy vw vh)
+      a)))
+
+(defun draw-engine (s e theta camera &key section charge state
+                                          (throttle 0.0d0)
+                                          (ambient-occlusion *ambient-occlusion*))
   "Draw the engine at crank angle THETA.  Requires a bound framebuffer
 and a viewport; the caller owns those, because the caller knows whether
 it is a window or an offscreen target.
@@ -274,6 +402,13 @@ SECTION is the z coordinate of the cutting plane, or NIL for a whole
 engine.  Everything with z greater than it is discarded (§5.3)."
   (declare (type scene s) (type engine e) (type camera camera))
   (let ((theta (float theta 1.0d0)))
+    ;; §5.9's occlusion runs before anything is drawn into the caller's
+    ;; target, because it wants its own framebuffer and a clean depth
+    ;; buffer, and because the main pass then has the texture to sample.
+    (let ((ao (when ambient-occlusion
+                (%render-ao s e theta camera throttle section
+                            (coerce (gl:get-integer :viewport) 'list)))))
+
     ;; background first, with depth writes off so it never occludes
     (gl:disable :depth-test)
     (gl:use-program (scene-background-program s))
@@ -296,17 +431,33 @@ engine.  Everything with z greater than it is discarded (§5.3)."
       (gl:use-program prog)
       (%uniform-matrix prog "u_viewproj" viewproj)
       (%uniform-v3 prog "u_eye" (camera-eye camera))
+      (let ((loc (gl:get-uniform-location prog "u_ao_on")))
+        (when (>= loc 0) (gl:uniformf loc (if ao 1.0 0.0))))
+      (when ao
+        (gl:active-texture :texture1)
+        (gl:bind-texture :texture-2d (ao-target-ao-tex ao))
+        (gl:active-texture :texture0)
+        (let ((loc (gl:get-uniform-location prog "u_ao")))
+          (when (>= loc 0) (gl:uniformi loc 1)))
+        (let ((loc (gl:get-uniform-location prog "u_viewport")))
+          (when (>= loc 0)
+            (gl:uniformf loc (float (ao-target-width ao) 1.0f0)
+                             (float (ao-target-height ao) 1.0f0)))))
       (let ((loc (gl:get-uniform-location prog "u_section")))
         (when (>= loc 0)
           (gl:uniformf loc 0.0 0.0 1.0 (float (or section 1.0d3) 1.0f0))))
       (dolist (p (scene-parts s))
         (%uniform-matrix prog "u_model"
-                         (funcall (scene-part-matrix-fn p) e theta))
+                         (funcall (scene-part-matrix-fn p) e theta throttle))
         (%uniform-v3 prog "u_albedo" (scene-part-albedo p))
-        (let ((loc (gl:get-uniform-location prog "u_gloss")))
+        (let ((loc (gl:get-uniform-location prog "u_rough")))
           (when (>= loc 0) (gl:uniformf loc (scene-part-gloss p))))
         (let ((loc (gl:get-uniform-location prog "u_mark")))
           (when (>= loc 0) (gl:uniformf loc (scene-part-mark p))))
+        (let ((loc (gl:get-uniform-location prog "u_metal")))
+          (when (>= loc 0) (gl:uniformf loc (scene-part-metal p))))
+        (let ((loc (gl:get-uniform-location prog "u_cast")))
+          (when (>= loc 0) (gl:uniformf loc (scene-part-cast p))))
         (gl:bind-vertex-array (scene-part-vao p))
         (%gl:draw-elements :triangles (scene-part-count p)
                            :unsigned-int (cffi:null-pointer)))
@@ -318,7 +469,13 @@ engine.  Everything with z greater than it is discarded (§5.3)."
       ;; there is nothing to see through.
       (when (and charge state section)
         (upload-charge s charge)
-        (draw-gas s e state charge viewproj (float section 1.0d0)))))
+        (draw-gas s e state charge viewproj (float section 1.0d0))))
+    ;; The AO texture stays bound on unit 1 for the whole solid pass and
+    ;; is released here; unit 0 belongs to the gas.
+    (when ao
+      (gl:active-texture :texture1)
+      (gl:bind-texture :texture-2d 0)
+      (gl:active-texture :texture0))))
   (values))
 
 ;;; --------------------------------------------------------------------
@@ -391,6 +548,23 @@ building the renderer before the thermodynamics."
                                       :width width :height height
                                       :section section)
               (format t "~&~a  ~a~%" (namestring path) caption))))
+        ;; §5.9's occlusion, shown the only way it can honestly be shown:
+        ;; the same frame twice.  On its own the effect reads as "the
+        ;; render got slightly darker"; against its own control it is the
+        ;; difference between a crankcase with an inside and a flat grey
+        ;; slab with a rod painted on it.
+        (dolist (shot '(("50-with-occlusion" t
+                         "the barrel stands on the case, the fins separate")
+                        ("51-without-occlusion" nil
+                         "the same frame, and the same geometry, flat")))
+          (destructuring-bind (name on caption) shot
+            (let ((*ambient-occlusion* on)
+                  (path (merge-pathnames (format nil "~a.png" name) directory)))
+              (render-engine-png path :engine engine :theta 1.9d0
+                                      :width width :height height
+                                      :section 0.0d0)
+              (format t "~&~a  ~a~%" (namestring path) caption))))
+
         ;; The gas (§5.4).  Four moments, chosen because each is one of
         ;; §5.4's promises: the blowdown pulse leaving while the transfers
         ;; are still shut, the loop carrying fresh charge up the far wall,
@@ -422,7 +596,8 @@ building the renderer before the thermodynamics."
                          (gl:clear-color 0.03 0.033 0.04 1.0)
                          (gl:clear :color-buffer-bit :depth-buffer-bit)
                          (draw-engine sc engine (engine-state-theta st) cam
-                                      :section 0.0d0 :charge fld :state st)
+                                      :section 0.0d0 :charge fld :state st
+                                      :throttle 0.9d0)
                          (gl:finish)
                          (capture-offscreen o path)
                          (format t "~&~a  ~a~%" (namestring path) caption)))))

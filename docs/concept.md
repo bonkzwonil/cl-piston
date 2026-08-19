@@ -994,6 +994,11 @@ a green result nobody looks at twice is worse than a red one.
 
 ### 5.9 What it is made of, and what is not on it yet
 
+**Both omissions below were closed at M4.1.** The section is kept as
+written because the argument for deferring them is the argument for the
+order the work was done in, and that argument does not stop being true
+once the work is finished. What landed is recorded at the end.
+
 Two deliberate omissions, recorded here so they read as decisions rather
 than as oversights.
 
@@ -1039,6 +1044,30 @@ occlusion is the single biggest legibility win available on a machine of
 nested cylinders, and it interacts directly with a glowing chamber. The
 plug's *position* is needed at M4 for the flame to start in the right
 place; the plug's *model* is not.
+
+**What landed.** All five ancillaries, generated from the parameter block
+like everything else — and one of them changed the block rather than
+reading it. The head was 8 mm because 8 mm looked like a head; putting a
+real plug in it put the electrode 4 mm *below* the crown at TDC, inside
+the piston. The thickness is now derived from where the electrode has to
+end up, which is how every other dimension in the file already worked.
+
+Materials became roughness, metalness and a cast fraction per part, a GGX
+specular term, and a procedural cast grain that fades out with `fwidth`
+as the surface shrinks under the pixel — a grain finer than the pixel it
+is drawn into is not a finish, it is noise, and at 900 cycles per metre
+it read as salt and pepper.
+
+The ambient occlusion is not the hemisphere kernel the literature
+describes, because that needs a G-buffer of normals and this scene did
+not otherwise need one. It samples depth in *opposite pairs* instead: on
+a plane the two sides cancel, since one is nearer by as much as the other
+is farther, and only a point with both sides coming towards the camera is
+genuinely in a valley. One extra texture fetch replaces the whole
+G-buffer. It multiplies the ambient terms only — a crevice is dark
+because less of the sky reaches it, not because the key light stopped
+working, and applying it to the key light would have dimmed the flame's
+own glow, which is the interaction this milestone waited for M4 to see.
 
 ---
 
@@ -1541,7 +1570,7 @@ four promises at a fraction of the cost, needs no compute shaders or 3D
 textures, and can be tested without a GPU. What it gives up is stated in §5.4
 rather than implied.
 
-**M4.1 — the ancillaries, and what things are made of.** Interleaved rather
+**M4.1 — the ancillaries, and what things are made of. ✅ done.** Interleaved rather
 than planned, and scheduled *after* M4 for the reason §5.9 gives: the lighting
 has to be designed once, with the glowing gas already in the scene, rather
 than twice.
@@ -1570,6 +1599,12 @@ visible on the other end of it — a carburettor with a slide that moves.
 
 *Ends when* a viewer can tell the castings from the machined surfaces without
 being told.
+
+*What it cost:* the occlusion pass draws the geometry a second time, into
+its own single-sample framebuffer, because the main target is
+multisampled and attaches depth as a renderbuffer rather than a texture.
+The second pass runs a program with an empty fragment shader and costs
+0.1 ms at 1280x800 — the entire price of the effect.
 
 **M5 — first light on sound. ✅ done** (before M4 — see the note above).
 `cl-piston/audio` end to end: the §7.1 monopole radiation from exhaust and

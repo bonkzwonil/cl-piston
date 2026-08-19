@@ -880,3 +880,100 @@ And the key legend was stacked under the telemetry panel, which together are
 taller than a default window — so the panel whose entire job is telling a
 newcomer what the window responds to was the one falling off the bottom of it.
 It is anchored to the right edge now.
+
+### The head was thick because 8 mm looked about right
+
+Every dimension in `params.lisp` earns its value from something. The head
+thickness did not: it was 8 mm because a head is about that thick. The first
+spark plug bolted into it put the electrode 4 mm *below* the crown at TDC —
+inside the piston, at the one crank angle where the piston is closest.
+
+Guessing a larger number replaced one arbitrary value with another, and buried
+the electrode in the casting instead. The thickness is now computed from where
+the electrode has to end up: crown at TDC, plus a fraction of the clearance
+height, plus the plug's reach. The number that was being guessed was a
+*consequence* all along, and the guess was standing where the derivation
+belonged.
+
+The general shape of this: a parameter that cannot be measured or cited is
+usually not a parameter.
+
+### A grain finer than the pixel it is drawn into
+
+The procedural cast finish ran at 900 cycles per metre in object space, which
+is about right for sand casting and completely wrong for a barrel forty pixels
+wide on screen. Below one cycle per pixel it stopped being a texture and became
+salt-and-pepper noise that crawled when the camera moved.
+
+`fwidth` on the object-space position gives the size of a pixel's footprint in
+the same units the grain is defined in, so the perturbation now fades to
+nothing as the footprint approaches the grain period. This is mipmapping's
+argument arriving at a shader that has no texture to mipmap.
+
+### Rough metal that came out black
+
+Metalness done by the book kills the diffuse term entirely, on the grounds that
+a conductor absorbs everything that is not reflected. That is true of a
+*polished* conductor. A sand-cast surface scatters between its own microfacets
+several times before the light leaves, and each bounce sends it somewhere less
+correlated with the specular lobe, so the surface has a diffuse-looking
+component that single-scattering GGX does not model.
+
+Without it the crankcase was nearly black wherever the specular lobe did not
+point. Rough metals now keep a share of diffuse proportional to roughness — a
+stand-in for multiple scattering, and honest about being one.
+
+### Two frames that were byte-identical, which looked exactly like success
+
+The ambient occlusion pass rendered, linked, ran, and produced frames that
+matched the no-occlusion frames byte for byte. Nothing errored. Every test
+passed, because every test was a test of the *scene*, and the scene was fine.
+
+The depth prepass never received `u_viewproj`. With an all-zero matrix every
+vertex went to the origin, nothing rasterised, the depth texture stayed at its
+cleared 1.0, and the estimate correctly answered "nothing is occluding
+anything" for every pixel on the screen. A pass that silently does nothing is
+worse than one that crashes, and the thing that found it was forcing the
+estimate to a constant zero to see whether the *sampling* worked, which
+separated "is the texture read" from "is the texture right".
+
+The test that now exists is not "AO looks correct" — that is not testable — but
+**occlusion can only remove light**. Switching it on may darken any pixel and
+must brighten none. That is a statement about what the quantity *is*, and it
+happens to catch a large class of implementation errors, including the next
+one.
+
+### A halo, which is a shadow with its sign flipped
+
+Taps that landed on the background were skipped, and the divisor stayed at the
+full sample count. So a pixel near a silhouette — where several taps see empty
+space — accumulated less occlusion than one in the middle of a flat face, came
+out *brighter* than its surroundings, and wore a glowing outline.
+
+Counting a background tap as an unoccluded sample rather than dropping it out
+of the average is the fix. The bug is worth recording because the symptom is
+attractive: a rim light is a real effect that a renderer might legitimately
+want, so an outline glow does not read as an error the way a black frame does.
+Only the invariant caught it.
+
+### What a pair of samples knows that one does not
+
+The first working version of the occlusion washed every flat surface a uniform
+grey, and it took a moment to see why. On any face tilted away from the camera,
+roughly half the neighbourhood is nearer than the centre — that is what a slope
+*is*. A one-sided depth comparison cannot tell that from a crevice, so it reads
+tilt as enclosure and darkens the whole face.
+
+The published answer is to orient the sample hemisphere by the surface normal,
+which means a G-buffer this scene did not otherwise need. Sampling in opposite
+pairs gets there without one: on a plane the two sides cancel, since one is
+nearer by exactly as much as the other is farther, and occlusion is only
+counted where *both* sides come towards the camera. One extra texture fetch
+buys what a normal buffer would have.
+
+Eight fixed directions then streaked into visible spokes, because every pixel
+on a surface samples the same eight angles and the pattern is coherent across
+the whole surface. Rotating the set by one of four offsets on a 2×2 pixel grid
+turns the spokes into a dither, and four bilinear taps when the main shader
+reads the buffer average exactly those four rotations back out. No blur pass,
+no second buffer — the dither and the filter were designed as one thing.
