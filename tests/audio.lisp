@@ -15,6 +15,7 @@
 
 (defpackage #:cl-piston/audio-test
   (:use #:cl #:fiveam)
+  (:local-nicknames (#:pist #:cl-piston))
   (:export #:audio))
 
 (in-package #:cl-piston/audio-test)
@@ -293,3 +294,43 @@ distinguishes a lump of metal from a filter."
     ;; and a reset silences it
     (pist:modal-body-reset b)
     (is-about 0d0 (pist:modal-body-step b 0d0) 1d-12)))
+
+;;; --------------------------------------------------------------------
+;;; winmm — the backend this machine cannot run
+;;; --------------------------------------------------------------------
+;;;
+;;; Windows has neither PulseAudio nor ALSA, so without waveOut the
+;;; Windows package would be a silent build of a project whose whole
+;;; premise is that the sound is simulated.  It cannot be exercised from
+;;; here — there is no Windows and no winmm.dll — and pretending otherwise
+;;; would be worse than admitting it.
+;;;
+;;; What *can* be checked from here is the part that is pure arithmetic
+;;; and is also the part most likely to be silently wrong: the foreign
+;;; struct layout.  waveOutPrepareHeader and waveOutWrite are both handed
+;;; sizeof(WAVEHDR) and both reject a wrong one, and CFFI computes these
+;;; sizes identically under the SysV and Windows x86-64 ABIs because every
+;;; field is naturally aligned in both.  So the numbers below are the
+;;; numbers Windows will see, and a field added or reordered breaks this
+;;; test on Linux rather than in a release nobody can debug.
+
+(test the-winmm-structs-are-the-size-windows-expects
+  ;; WAVEFORMATEX: 2+2+4+4+2+2+2 = 18 bytes of fields, padded to 20 by the
+  ;; 4-byte alignment its DWORD members impose.
+  (is (= 20 (cffi:foreign-type-size '(:struct pist::wave-format-ex))))
+  ;; WAVEHDR on 64-bit: three pointers and a DWORD_PTR at 8 bytes each,
+  ;; four DWORDs at 4.  8+4+4+8+4+4+8+8 = 48, with no padding needed.
+  (is (= 48 (cffi:foreign-type-size '(:struct pist::wave-hdr))))
+  ;; And the field the ring depends on being where it is: lpData first,
+  ;; so a header can be pointed at a buffer.
+  (is (= 0 (cffi:foreign-slot-offset '(:struct pist::wave-hdr) 'pist::data)))
+  (is (= 8 (cffi:foreign-slot-offset '(:struct pist::wave-hdr)
+                                     'pist::buffer-length))))
+
+(test winmm-is-not-chosen-on-a-machine-that-is-not-windows
+  "The dispatch is a runtime test rather than a read-time feature, so that
+this code is compiled on the machine it is written on instead of rotting
+unseen.  Which means the runtime test is worth asserting."
+  (unless (uiop:os-windows-p)
+    (is (not (eq :winmm (pist:audio-backend-available-p)))
+        "winmm was selected on a machine with no winmm")))

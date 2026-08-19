@@ -102,6 +102,194 @@ GL path this normally needs no `guix shell` at all.")
           (setf *alsa-loaded* t)))))
 
 ;;; --------------------------------------------------------------------
+;;; winmm — waveOut, which is how Windows makes a noise
+;;; --------------------------------------------------------------------
+;;;
+;;; Neither PulseAudio nor ALSA exists on Windows, so without this the
+;;; Windows package would be a silent build of a project whose premise is
+;;; that the sound is simulated.  waveOut rather than WASAPI: WASAPI is a
+;;; set of COM interfaces, which through CFFI means hand-writing vtables,
+;;; and this is a mono 16-bit stream at a fixed rate — the one case the
+;;; older API handles without complaint.  winmm.dll is part of Windows and
+;;; has been since NT, so there is nothing to bundle and nothing to
+;;; install.
+;;;
+;;; The declarations below are compiled on every platform even though only
+;;; one can call them, exactly as the PulseAudio and ALSA ones are.  The
+;;; alternative — reader conditionals — would mean this code is never
+;;; compiled on the machine it is written on, and would rot unseen.
+
+(defconstant +wave-mapper+ #xFFFFFFFF
+  "WAVE_MAPPER: let Windows pick the device.")
+(defconstant +wave-format-pcm+ 1)
+(defconstant +whdr-done+ 1)
+
+(cffi:defcstruct wave-format-ex
+  (format-tag :uint16)
+  (channels :uint16)
+  (samples-per-sec :uint32)
+  (avg-bytes-per-sec :uint32)
+  (block-align :uint16)
+  (bits-per-sample :uint16)
+  (cb-size :uint16))
+
+(cffi:defcstruct wave-hdr
+  (data :pointer)
+  (buffer-length :uint32)
+  (bytes-recorded :uint32)
+  (user :pointer)
+  (flags :uint32)
+  (loops :uint32)
+  (next :pointer)
+  (reserved :pointer))
+
+(cffi:defcfun ("waveOutGetNumDevs" %wave-out-get-num-devs) :uint32)
+(cffi:defcfun ("waveOutOpen" %wave-out-open) :uint32
+  (phwo :pointer) (device :uint32) (fmt :pointer)
+  (callback :pointer) (instance :pointer) (flags :uint32))
+(cffi:defcfun ("waveOutPrepareHeader" %wave-out-prepare-header) :uint32
+  (hwo :pointer) (hdr :pointer) (size :uint32))
+(cffi:defcfun ("waveOutUnprepareHeader" %wave-out-unprepare-header) :uint32
+  (hwo :pointer) (hdr :pointer) (size :uint32))
+(cffi:defcfun ("waveOutWrite" %wave-out-write) :uint32
+  (hwo :pointer) (hdr :pointer) (size :uint32))
+(cffi:defcfun ("waveOutReset" %wave-out-reset) :uint32 (hwo :pointer))
+(cffi:defcfun ("waveOutClose" %wave-out-close) :uint32 (hwo :pointer))
+
+(defvar *winmm-loaded* nil)
+
+(defun %load-winmm ()
+  (or *winmm-loaded*
+      (and (uiop:os-windows-p)
+           (ignore-errors
+            (cffi:load-foreign-library "winmm.dll")
+            (setf *winmm-loaded* t)))))
+
+(defparameter *winmm-block-samples* 1024
+  "Samples per waveOut buffer.")
+
+(defparameter *winmm-blocks* 8
+  "Buffers in the ring.  Eight blocks of 1024 samples is about 170 ms at
+48 kHz — the same order as the 100 ms asked of ALSA, and for the same
+reason: long enough that a bursty writer does not underrun, short enough
+that the throttle still feels connected to the sound.")
+
+(defstruct (winmm-state (:constructor %make-winmm-state))
+  (hwo (cffi:null-pointer) :type cffi:foreign-pointer)
+  (headers #() :type simple-vector)
+  (buffers #() :type simple-vector)
+  (inflight #() :type simple-bit-vector)
+  (next 0 :type fixnum))
+
+(defun %open-winmm (rate channels)
+  "Open the wave mapper and prepare the ring.  Returns (values hwo state),
+or NIL."
+  (unless (%load-winmm) (return-from %open-winmm nil))
+  (when (zerop (%wave-out-get-num-devs))
+    (warn "winmm reports no output device")
+    (return-from %open-winmm nil))
+  (let ((hwo nil))
+    (cffi:with-foreign-objects ((phwo :pointer) (fmt '(:struct wave-format-ex)))
+      (macrolet ((f (slot) `(cffi:foreign-slot-value fmt '(:struct wave-format-ex) ,slot)))
+        (setf (f 'format-tag) +wave-format-pcm+
+              (f 'channels) channels
+              (f 'samples-per-sec) rate
+              (f 'avg-bytes-per-sec) (* rate channels 2)
+              (f 'block-align) (* channels 2)
+              (f 'bits-per-sample) 16
+              (f 'cb-size) 0))
+      (let ((rc (%wave-out-open phwo +wave-mapper+ fmt
+                                (cffi:null-pointer) (cffi:null-pointer)
+                                0)))                    ; CALLBACK_NULL
+        (unless (zerop rc)
+          (warn "waveOutOpen failed: ~d" rc)
+          (return-from %open-winmm nil))
+        (setf hwo (cffi:mem-ref phwo :pointer))))
+    (let* ((n *winmm-blocks*)
+           (bytes (* *winmm-block-samples* channels 2))
+           (headers (make-array n))
+           (buffers (make-array n))
+           (state (%make-winmm-state
+                   :hwo hwo :headers headers :buffers buffers
+                   :inflight (make-array n :element-type 'bit
+                                           :initial-element 0))))
+      (dotimes (i n)
+        (let ((hdr (cffi:foreign-alloc '(:struct wave-hdr)))
+              (buf (cffi:foreign-alloc :uint8 :count bytes)))
+          ;; Zero the header rather than trust the allocator: waveOut reads
+          ;; every field, and a stale dwFlags is how a buffer is queued as
+          ;; though it were already prepared.
+          (dotimes (b (cffi:foreign-type-size '(:struct wave-hdr)))
+            (setf (cffi:mem-aref hdr :uint8 b) 0))
+          (setf (cffi:foreign-slot-value hdr '(:struct wave-hdr) 'data) buf
+                (cffi:foreign-slot-value hdr '(:struct wave-hdr) 'buffer-length)
+                bytes)
+          (let ((rc (%wave-out-prepare-header
+                     hwo hdr (cffi:foreign-type-size '(:struct wave-hdr)))))
+            (unless (zerop rc) (warn "waveOutPrepareHeader failed: ~d" rc)))
+          (setf (aref headers i) hdr
+                (aref buffers i) buf)))
+      (values hwo state))))
+
+(defun %winmm-write (state samples channels)
+  "Copy SAMPLES into free ring blocks and queue them, waiting when the
+ring is full.  Blocking is the contract AUDIO-WRITE already has, and
+waiting here is what makes the sound clock the run rather than the run
+outrun the sound."
+  (declare (type winmm-state state) (type s16v samples))
+  (let* ((hdr-size (cffi:foreign-type-size '(:struct wave-hdr)))
+         (per-block (* *winmm-block-samples* channels))
+         (n (length samples))
+         (pos 0))
+    (loop while (< pos n)
+          do (let* ((i (winmm-state-next state))
+                    (hdr (aref (winmm-state-headers state) i))
+                    (buf (aref (winmm-state-buffers state) i)))
+               ;; Wait for this block to come back.  Polling rather than a
+               ;; callback: waveOut's callback runs on a driver thread with
+               ;; a documented ban on calling most of the API from inside
+               ;; it, and a millisecond of sleep against a 21 ms block is
+               ;; not a cost worth that complexity.
+               (loop while (and (= 1 (aref (winmm-state-inflight state) i))
+                                (zerop (logand +whdr-done+
+                                               (cffi:foreign-slot-value
+                                                hdr '(:struct wave-hdr) 'flags))))
+                     do (sleep 0.001d0))
+               (let ((count (min per-block (- n pos))))
+                 (dotimes (k count)
+                   (setf (cffi:mem-aref buf :int16 k) (aref samples (+ pos k))))
+                 (setf (cffi:foreign-slot-value hdr '(:struct wave-hdr)
+                                                'buffer-length)
+                       (* count 2))
+                 ;; Clear WHDR_DONE by hand: the driver sets it and never
+                 ;; unsets it, so a header requeued with the bit still up
+                 ;; would look finished the instant it was submitted.
+                 (setf (cffi:foreign-slot-value hdr '(:struct wave-hdr) 'flags)
+                       (logandc2 (cffi:foreign-slot-value
+                                  hdr '(:struct wave-hdr) 'flags)
+                                 +whdr-done+))
+                 (let ((rc (%wave-out-write (winmm-state-hwo state) hdr hdr-size)))
+                   (unless (zerop rc) (error "waveOutWrite failed: ~d" rc)))
+                 (setf (aref (winmm-state-inflight state) i) 1
+                       (winmm-state-next state) (mod (1+ i) *winmm-blocks*))
+                 (incf pos count))))))
+
+(defun %close-winmm (state)
+  (declare (type winmm-state state))
+  (let ((hwo (winmm-state-hwo state))
+        (hdr-size (cffi:foreign-type-size '(:struct wave-hdr))))
+    ;; Reset before unpreparing: waveOutUnprepareHeader refuses a buffer
+    ;; that is still queued, and waveOutReset is what takes them all back.
+    (%wave-out-reset hwo)
+    (dotimes (i (length (winmm-state-headers state)))
+      (let ((hdr (aref (winmm-state-headers state) i)))
+        (%wave-out-unprepare-header hwo hdr hdr-size)
+        (cffi:foreign-free (aref (winmm-state-buffers state) i))
+        (cffi:foreign-free hdr)))
+    (%wave-out-close hwo))
+  (values))
+
+;;; --------------------------------------------------------------------
 ;;; The sink
 ;;; --------------------------------------------------------------------
 
@@ -109,13 +297,19 @@ GL path this normally needs no `guix shell` at all.")
   (backend nil :type symbol)            ; :pulse, :alsa, or NIL for silence
   (handle (cffi:null-pointer) :type cffi:foreign-pointer)
   (rate +sample-rate+ :type fixnum)
-  (channels 1 :type fixnum))
+  (channels 1 :type fixnum)
+  ;; Only winmm needs more than a handle: PulseAudio and ALSA each hand
+  ;; back one opaque pointer, and waveOut hands back a device plus a ring
+  ;; of buffers we own.
+  (state nil))
 
 (defun audio-backend-available-p ()
   "Which backend would OPEN-AUDIO-SINK reach for, without opening one.
 Answers the library question only — a server that is present but refuses
 to accept a stream is discovered at open time, not here."
-  (cond ((%find-audio-lib '("libpulse-simple.so.0" "libpulse-simple.so")) :pulse)
+  (cond ((uiop:os-windows-p)
+         (and (%load-winmm) (plusp (%wave-out-get-num-devs)) :winmm))
+        ((%find-audio-lib '("libpulse-simple.so.0" "libpulse-simple.so")) :pulse)
         ((%find-audio-lib '("libasound.so.2" "libasound.so")) :alsa)
         (t nil)))
 
@@ -169,14 +363,17 @@ Callers therefore never branch on whether audio exists."
   ;; and still have no server behind it, in which case ALSA is what is
   ;; actually holding the handle and writing to it as though it were
   ;; PulseAudio would be a segfault in a foreign call.
-  (multiple-value-bind (handle backend)
-      (let ((p (%open-pulse name rate channels)))
-        (if p
-            (values p :pulse)
-            (let ((a (%open-alsa rate channels)))
-              (if a (values a :alsa) (values nil nil)))))
+  (multiple-value-bind (handle backend state)
+      (if (uiop:os-windows-p)
+          (multiple-value-bind (h st) (%open-winmm rate channels)
+            (if h (values h :winmm st) (values nil nil nil)))
+          (let ((p (%open-pulse name rate channels)))
+            (if p
+                (values p :pulse nil)
+                (let ((a (%open-alsa rate channels)))
+                  (if a (values a :alsa nil) (values nil nil nil))))))
     (if (and handle (not (cffi:null-pointer-p handle)))
-        (%make-audio-sink :backend backend :handle handle
+        (%make-audio-sink :backend backend :handle handle :state state
                           :rate rate :channels channels)
         (progn
           (format *error-output*
@@ -211,7 +408,12 @@ server has taken them.  A silent sink discards them and returns."
              (let ((rc2 (%snd-pcm-recover (audio-sink-handle sink) rc 1)))
                (when (minusp rc2)
                  (error "snd_pcm_writei failed: ~a" (%snd-strerror rc)))
-               (%snd-pcm-writei (audio-sink-handle sink) buf frames)))))))
+               (%snd-pcm-writei (audio-sink-handle sink) buf frames)))))
+        ;; winmm copies out of its own ring rather than out of BUF, so it
+        ;; takes the Lisp vector directly and this foreign block goes
+        ;; unused.  Not worth a second code path to avoid.
+        (:winmm (%winmm-write (audio-sink-state sink) samples
+                              (audio-sink-channels sink)))))
     (values)))
 
 (defun close-audio-sink (sink)
@@ -221,8 +423,10 @@ server has taken them.  A silent sink discards them and returns."
               (%pa-simple-drain (audio-sink-handle sink) err))
             (%pa-simple-free (audio-sink-handle sink)))
     (:alsa (%snd-pcm-drain (audio-sink-handle sink))
-           (%snd-pcm-close (audio-sink-handle sink))))
+           (%snd-pcm-close (audio-sink-handle sink)))
+    (:winmm (%close-winmm (audio-sink-state sink))))
   (setf (audio-sink-backend sink) nil
+        (audio-sink-state sink) nil
         (audio-sink-handle sink) (cffi:null-pointer))
   (values))
 
