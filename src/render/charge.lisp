@@ -106,6 +106,14 @@ across the bore is enough to see a loop and not enough to pretend."
 (defconstant +region-solid+ 0)
 (defconstant +region-cylinder+ 1)
 (defconstant +region-crankcase+ 2)
+(defconstant +region-exhaust+ 3
+  "The duct beyond the exhaust window.
+
+Not part of the model — §3.4 has two control volumes and this is neither.
+It exists so that gas leaving the cylinder is *seen* to leave rather than
+disappearing at the liner, and it is deliberately excluded from the
+renormalisation of §5.4: what is in it has already left, and adding it
+back to the cylinder's total would be counting it twice.")
 
 (defun update-charge-regions (f e theta)
   "Recompute the region mask for this crank angle.  Once per field step."
@@ -117,7 +125,16 @@ across the bore is enough to see a loop and not enough to pretend."
          (bore-r (* 0.5d0 (engine-bore e)))
          (case-hx (+ (engine-web-radius e) 0.014d0))
          (case-y0 (- case-hx))
-         (top (engine-head-height e)))
+         (top (engine-head-height e))
+         ;; The exhaust duct: the window through the barrel wall, and a
+         ;; little of the stub beyond it.  Gas has to be seen *going* out,
+         ;; not merely vanishing at the liner — §6's plume picks it up
+         ;; outside the engine, and until then this is where the charge
+         ;; visibly leaves.
+         (ex (port-of e :exhaust))
+         (ex-top (port-window-top e ex))
+         (ex-bot (- ex-top (port-height ex)))
+         (duct-out (* 1.55d0 (engine-barrel-radius e))))
     (declare (type fixnum nx ny) (type u8v m))
     (dotimes (j ny f)
       (let ((y (cf-cell-y f j)))
@@ -126,6 +143,10 @@ across the bore is enough to see a loop and not enough to pretend."
             (setf (aref m (+ i (* j nx)))
                   (cond ((and (<= (abs x) bore-r) (>= y crown) (<= y top))
                          +region-cylinder+)
+                        ;; the exhaust duct, on the +x side only
+                        ((and (> x bore-r) (<= x duct-out)
+                              (>= y ex-bot) (<= y ex-top))
+                         +region-exhaust+)
                         ((and (<= (abs x) case-hx) (>= y case-y0) (< y skirt)
                               (or (> (abs x) bore-r) (< y skirt)))
                          +region-crankcase+)
@@ -307,6 +328,16 @@ The order matters and is the order the engine does them in.  What is
              (setf (aref fr2 k) (aref fr k)
                    (aref bu2 k) (aref bu k)
                    (aref tp2 k) (aref tp k)))
+            ((= region +region-exhaust+)
+             ;; the duct: gas moves out along it and thins as it goes.
+             ;; This is not a solved flow — §6's plume is where the gas
+             ;; outside the engine gets solved — it is enough to show the
+             ;; charge going somewhere rather than ceasing to exist at the
+             ;; liner.
+             (let ((px (- x (* 14.0d0 dt))))
+               (setf (aref fr2 k) (* 0.90d0 (%sample f fr px y))
+                     (aref bu2 k) (* 0.90d0 (%sample f bu px y))
+                     (aref tp2 k) (%sample f tp px y))))
             (t (setf (aref fr2 k) 0.0d0 (aref bu2 k) 0.0d0
                      (aref tp2 k) 293.0d0))))))
     (rotatef (charge-field-fresh f) (charge-field-fresh2 f))
@@ -429,16 +460,30 @@ something you can watch rather than a coefficient."
              (cyl (max 1.0d-18 (+ (state-cyl-fresh s) (state-cyl-burned s))))
              (frac (clampd (/ (* exhaust-out dt) cyl) 0.0d0 0.35d0)))
         (declare (type fixnum nx ny))
-        (dotimes (j ny)
-          (dotimes (i nx)
-            (when (= +region-cylinder+ (cell-region f i j))
-              (let* ((dx (- (cf-cell-x f i) ex-x)) (dy (- (cf-cell-y f j) ex-y))
-                     (r2 (/ (+ (* dx dx) (* dy dy)) (* blob blob))))
-                (when (< r2 6.0d0)
-                  (let* ((k (+ i (* j nx)))
-                         (take (* frac (exp (- r2)))))
-                    (decf (aref fr k) (* take (aref fr k)))
-                    (decf (aref bu k) (* take (aref bu k)))))))))))))
+        (let ((got-f 0.0d0) (got-b 0.0d0))
+          (dotimes (j ny)
+            (dotimes (i nx)
+              (when (= +region-cylinder+ (cell-region f i j))
+                (let* ((dx (- (cf-cell-x f i) ex-x))
+                       (dy (- (cf-cell-y f j) ex-y))
+                       (r2 (/ (+ (* dx dx) (* dy dy)) (* blob blob))))
+                  (when (< r2 6.0d0)
+                    (let* ((k (+ i (* j nx)))
+                           (take (* frac (exp (- r2)))))
+                      (incf got-f (* take (aref fr k)))
+                      (incf got-b (* take (aref bu k)))
+                      (decf (aref fr k) (* take (aref fr k)))
+                      (decf (aref bu k) (* take (aref bu k)))))))))
+          ;; What the sink took out of the cylinder appears in the duct —
+          ;; the same gas, one cell further along.  It is not renormalised
+          ;; with the cylinder (it has left), and it decays as it travels,
+          ;; because the duct is the last thing the field can see before
+          ;; §6's plume takes over outside the engine.
+          (let ((mouth-x (* 1.10d0 (engine-barrel-radius e))))
+            (%blob f (charge-field-fresh f) mouth-x ex-y (* 0.9d0 blob) got-f)
+            (%blob f (charge-field-burned f) mouth-x ex-y (* 0.9d0 blob) got-b)
+            (%blob f (charge-field-temp f) mouth-x ex-y (* 0.9d0 blob)
+                   (* 0.25d0 (state-cyl-temp s)))))))))
 
 ;;; --------------------------------------------------------------------
 ;;; The flame (§5.5)

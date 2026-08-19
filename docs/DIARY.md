@@ -859,3 +859,24 @@ perfectly valid. The uniforms for the gas program were being set before
 `use-program` — so they went to whichever program happened to be bound, and the
 error surfaced at the call that checked next rather than the one that caused
 it.
+
+### Gas that vanished at the liner, and a legend that fell off the window
+
+Two things found by looking at it rather than by testing it.
+
+The charge was drawn inside the cylinder and then simply ceased to exist at the
+bore wall — nothing was ever seen to *leave*. The exhaust window and a little
+of the stub beyond it now carry gas, which makes the blowdown pulse and the
+short-circuit ribbon visibly go somewhere. Two details mattered: the duct is
+excluded from §5.4's renormalisation, because what is in it has already left
+the cylinder and adding it back would count it twice; and it is normalised
+against its own peak, because it holds about two per cent of what the cylinder
+does and on a shared scale it was still invisible after being added.
+
+That is still not the plume. §6 is what puts gas in the air outside the engine,
+and it is M6.
+
+And the key legend was stacked under the telemetry panel, which together are
+taller than a default window — so the panel whose entire job is telling a
+newcomer what the window responds to was the one falling off the bottom of it.
+It is anchored to the right edge now.

@@ -561,17 +561,23 @@ simulation that could disagree with the first."
   (declare (type hud h))
   (let ((theta (engine-state-theta s)))
     (hud-reset h)
-    (multiple-value-bind (w ht)
-        (hud-panel h 14.0 14.0
-                   (engine-hud-rows e s :fps fps :speed speed :section section
-                                        :paused paused :drive drive :brake brake
-                                        :throttle throttle :ignition ignition
-                                        :sound sound :quality quality
-                                        :realtime realtime :load-name load-name)
-                   :title "ENGINE" :scale 2.0)
-      (declare (ignore w))
-      (when keys
-        (hud-panel h 14.0 (+ 14.0 ht 12.0) *engine-keys*
+    (hud-panel h 14.0 14.0
+               (engine-hud-rows e s :fps fps :speed speed :section section
+                                    :paused paused :drive drive :brake brake
+                                    :throttle throttle :ignition ignition
+                                    :sound sound :quality quality
+                                    :realtime realtime :load-name load-name)
+               :title "ENGINE" :scale 2.0)
+    ;; The legend goes on the *right*, anchored to that edge rather than
+    ;; stacked under the telemetry.  Stacked, the two panels together are
+    ;; taller than a default window and the keys fall off the bottom —
+    ;; which is a poor fate for the one panel whose whole job is to tell a
+    ;; newcomer what the window responds to.
+    (when keys
+      (multiple-value-bind (kw kh) (hud-panel-size *engine-keys*
+                                                   :title "KEYS" :scale 2.0)
+        (declare (ignore kh))
+        (hud-panel h (- vw kw 14.0) 14.0 *engine-keys*
                    :title "KEYS" :scale 2.0)))
     ;; The exhaust's open area as a bar along the bottom.  Port area is
     ;; the one quantity on screen with a natural full scale, and at M3

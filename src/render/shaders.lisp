@@ -214,7 +214,8 @@ in vec3 v_world;
 out vec4 frag;
 
 uniform sampler2D u_field;   // r: fresh, g: burned, b: temperature, a: region
-uniform float u_peak;        // heaviest cell, for normalising opacity
+uniform float u_peak;        // heaviest cell in the engine
+uniform float u_duct_peak;   // heaviest cell in the exhaust duct
 uniform vec2 u_plug;         // where the electrode is, world x/y
 uniform float u_flame;       // kernel radius, metres.  0 when not burning.
 
@@ -229,7 +230,10 @@ void main() {
     // show, and drawing it at full strength both invents detail the model
     // does not have and hides the mechanism, which is the thing actually
     // worth looking at down there.
-    float region_alpha = (region > 1.5) ? 0.22 : 1.0;
+    // 1 cylinder, 2 crankcase, 3 the exhaust duct.  The duct is drawn at
+    // full strength — it is the charge visibly leaving, which is the whole
+    // reason it exists — and the crankcase faintly.
+    float region_alpha = (region > 2.5) ? 1.0 : ((region > 1.5) ? 0.22 : 1.0);
 
     float total = fresh + burned;
     if (total <= 0.0) discard;
@@ -251,7 +255,16 @@ void main() {
     // that changes by two orders of magnitude across a cycle leaves the
     // scavenging period nearly invisible, which is the period worth
     // seeing.
-    float a = sqrt(clamp(total / max(u_peak, 1e-30), 0.0, 1.0))
+    // The duct is normalised against *itself*, not against the cylinder.
+    //
+    // It holds perhaps two per cent of what the cylinder does, so scaled
+    // on the same axis it is invisible — and being invisible is exactly
+    // the complaint that put it there.  Its own scale is the honest one:
+    // what is in the duct has left the engine, it is no longer part of the
+    // cylinder's story, and how much of it there is relative to the
+    // charge still being compressed is not a comparison anyone is making.
+    float peak = (region > 2.5) ? u_duct_peak : u_peak;
+    float a = sqrt(clamp(total / max(peak, 1e-30), 0.0, 1.0))
              * 0.90 * region_alpha;
 
     // The flame (§5.5), added rather than mixed: it is a light source.
