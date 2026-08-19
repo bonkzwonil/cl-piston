@@ -48,6 +48,8 @@ mutes, and the HUD says so.")
 (defvar *live-muted* nil)
 (defvar *live-charge* nil)
 (defvar *live-fluid* nil)               ; §6's plume, or NIL
+(defvar *live-exhaust-flux* (make-exhaust-flux)
+  "§6.3's exhaust, gathered over the simulation substeps of one frame.")
 (defvar *live-plume* t
   "Whether the exhaust plume is simulated and drawn.  A switch because it
 is the one part of the picture that costs a few milliseconds a frame, and
@@ -128,7 +130,8 @@ two-stroke and useless to watch.")
                  ;; from whatever was hanging there when it went off — a
                  ;; plume that resumes mid-cloud looks like a glitch.
                  (when (and *live-plume* *live-fluid*)
-                   (fluid-reset *live-fluid*)))
+                   (fluid-reset *live-fluid*)
+                   (exhaust-flux-reset *live-exhaust-flux*)))
       ((#\, #\;) (decf *live-section-z* 0.004d0))
       ((#\. #\:) (incf *live-section-z* 0.004d0))
       ((#\r #\R) (setf *live-state* (make-state :engine *live-engine*))
@@ -259,7 +262,14 @@ program."
     (when throttle (setf *live-throttle* (float throttle 1.0d0)))
     (setf *live-engine* engine
           *live-state* (make-state :engine engine :rpm rpm)
-          *live-camera* (frame-engine-camera engine :width width :height height)
+          ;; Framed for the plume when the plume is on, because a frame
+          ;; sized to the castings puts the smoke off the right-hand edge
+          ;; — which looks exactly like a plume that is not there.
+          *live-camera* (if *live-plume*
+                            (frame-plume-camera engine :width width
+                                                       :height height)
+                            (frame-engine-camera engine :width width
+                                                        :height height))
           *live-scene* (make-engine-scene engine)
           *live-hud* (make-hud)
           *live-charge* (make-charge-field engine)
@@ -271,6 +281,7 @@ program."
                            f))
           *live-paused* nil
           *live-drive* nil *live-brake* nil)
+    (exhaust-flux-reset *live-exhaust-flux*)
     (unwind-protect
          (let ((last (glfw:get-time))
                (fps 0.0d0)
@@ -307,10 +318,22 @@ program."
                                            *live-brake-torque* 0.0d0)
                                  :fan (second (assoc *live-fan*
                                                      *live-fan-loads*)))
-                           :on-step (when audible
-                                      (lambda (st sdt)
-                                        (sound-step *live-sound* engine st sdt
-                                                    :throttle *live-throttle*)))))
+                           ;; Two consumers of the substeps, and both for
+                           ;; the same reason: a frame is far longer than
+                           ;; the events they are sampling.  §7.4's sound
+                           ;; would alias into a buzz, and §6.3's plume
+                           ;; would miss most of the exhaust pulses
+                           ;; outright.
+                           :on-step
+                           (when (or audible *live-fluid*)
+                             (lambda (st sdt)
+                               (when audible
+                                 (sound-step *live-sound* engine st sdt
+                                             :throttle *live-throttle*))
+                               (when *live-fluid*
+                                 (exhaust-flux-accumulate
+                                  *live-exhaust-flux* engine st sdt
+                                  :throttle *live-throttle*))))))
                         (if audible
                             (live-audio-push *live-audio*
                                              (sound-drain *live-sound*))
@@ -336,9 +359,12 @@ program."
                         ;; more slowly, which is what slow motion is for.
                         (when (and *live-fluid* (not *live-paused*))
                           (let ((fdt (min 0.02d0 (* dt (min 1.0d0 *live-speed*)))))
-                            (fluid-inject-exhaust *live-fluid* engine
-                                                  *live-state* fdt
-                                                  :throttle *live-throttle*)
+                            ;; What the substeps above collected, as the
+                            ;; frame's average rather than as whichever
+                            ;; instant the frame happened to end on.
+                            (fluid-inject-flux *live-fluid*
+                                               *live-exhaust-flux* fdt
+                                               :engine engine)
                             (fluid-step *live-fluid* fdt)))
                         ;; What the simulation actually managed, against
                         ;; the wall clock it had to do it in.

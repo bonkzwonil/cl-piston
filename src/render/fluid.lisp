@@ -68,9 +68,16 @@ grow into once there is a frame budget to measure it against.")
 this, so it is the zero of the only force that matters.")
 
 (defparameter *fluid-jacobi-iterations* 40
-  "Jacobi sweeps per projection.  Forty removes the great majority of the
-divergence on a grid this size; the tests measure what is left rather
-than assuming this is enough.")
+  "Jacobi sweeps per projection.
+
+A frame-budget number, not a convergence one.  Jacobi is a local
+smoother, so the sweeps needed grow with the grid: at a fixed forty the
+residual falls 87x at cells-x 48, 53x at 72 and 38x at 96, while at
+cells-x 72 going 10 -> 40 -> 120 -> 400 sweeps gives 12x, 53x, 175x,
+359x.  Forty is where the picture stops improving faster than the frame
+time gets worse.  The tests measure what is left rather than assuming
+this is enough, and they check the *trend* — a solver with inconsistent
+operators stalls near 1x however long it runs.")
 
 (defparameter *fluid-buoyancy* 0.0022d0
   "beta, m/s^2 per kelvin.  Exhaust leaves at 500-700 C against 20 C air
@@ -309,6 +316,18 @@ once per projection for the sake of writing zeros."
 ;;; One step
 ;;; --------------------------------------------------------------------
 
+(defun %uniform-inflow (prog value)
+  "What the advection kernels find outside the box.
+
+Zero for velocity and for smoke, ambient for temperature: the air around
+the domain is still and clean and at room temperature, and saying so is
+the difference between a boundary that lets the plume leave and one that
+paints the edge cell across the whole grid."
+  (let ((l (gl:get-uniform-location prog "u_inflow")))
+    (when (>= l 0)
+      (let ((v (float value 1.0f0)))
+        (gl:uniformf l v v v v)))))
+
 (defun %fluid-advect-velocity (f dt)
   "Velocity advected by itself.  Plain semi-Lagrangian rather than
 MacCormack: the correction needs the field before advection while writing
@@ -318,13 +337,14 @@ accuracy this costs is what the confinement term is there to put back."
     (%fluid-uniforms f prog dt)
     (gl:uniformf (gl:get-uniform-location prog "u_dissipate") 1.0f0)
     (gl:uniformi (gl:get-uniform-location prog "u_staggered") 1)
+    (%uniform-inflow prog 0.0d0)
     (%bind-in 0 (fluid-vel f)) (gl:uniformi (gl:get-uniform-location prog "u_vel") 0)
     (%bind-in 1 (fluid-vel f)) (gl:uniformi (gl:get-uniform-location prog "u_src") 1)
     (%bind-out 0 (fluid-vel2 f) :rgba16f)
     (%fluid-dispatch f)
     (%swap (fluid-vel f) (fluid-vel2 f))))
 
-(defmacro %advect-scalar (f dt field field2 dissipate)
+(defmacro %advect-scalar (f dt field field2 dissipate inflow)
   "Advect one carried scalar, MacCormack-corrected, updating FIELD.
 
 A macro because it has to *assign* the struct slot at the end, and the
@@ -341,6 +361,7 @@ texture answers to which slot."
        (%fluid-uniforms ,f ,prog ,dt)
        (gl:uniformf (gl:get-uniform-location ,prog "u_dissipate") 1.0f0)
        (gl:uniformi (gl:get-uniform-location ,prog "u_staggered") 0)
+       (%uniform-inflow ,prog ,inflow)
        (%bind-in 0 (fluid-vel ,f)) (gl:uniformi (gl:get-uniform-location ,prog "u_vel") 0)
        (%bind-in 1 (,field ,f))    (gl:uniformi (gl:get-uniform-location ,prog "u_src") 1)
        (%bind-out 0 (,field2 ,f) :r16f)
@@ -349,6 +370,7 @@ texture answers to which slot."
        (%fluid-uniforms ,f ,prog (- ,dt))
        (gl:uniformf (gl:get-uniform-location ,prog "u_dissipate") 1.0f0)
        (gl:uniformi (gl:get-uniform-location ,prog "u_staggered") 0)
+       (%uniform-inflow ,prog ,inflow)
        (%bind-in 0 (fluid-vel ,f))  (gl:uniformi (gl:get-uniform-location ,prog "u_vel") 0)
        (%bind-in 1 (,field2 ,f))    (gl:uniformi (gl:get-uniform-location ,prog "u_src") 1)
        (%bind-out 0 (fluid-press2 ,f) :r16f)
@@ -356,6 +378,7 @@ texture answers to which slot."
        ;; correct: reads FIELD, FIELD2, scratch -> writes the divergence buffer
        (%fluid-uniforms ,f ,mc ,dt)
        (gl:uniformf (gl:get-uniform-location ,mc "u_dissipate") (float ,dissipate 1.0f0))
+       (%uniform-inflow ,mc ,inflow)
        (%bind-in 0 (fluid-vel ,f))    (gl:uniformi (gl:get-uniform-location ,mc "u_vel") 0)
        (%bind-in 1 (,field ,f))       (gl:uniformi (gl:get-uniform-location ,mc "u_src") 1)
        (%bind-in 2 (,field2 ,f))      (gl:uniformi (gl:get-uniform-location ,mc "u_fwd") 2)
@@ -417,8 +440,9 @@ round leaves it in, and a field with sources in it grows."
 
     ;; 1. advect velocity by itself, then the carried fields by it
     (%fluid-advect-velocity f dt)
-    (%advect-scalar f dt fluid-dens fluid-dens2 *fluid-dissipation*)
-    (%advect-scalar f dt fluid-temp fluid-temp2 1.0d0)
+    (%advect-scalar f dt fluid-dens fluid-dens2 *fluid-dissipation* 0.0d0)
+    (%advect-scalar f dt fluid-temp fluid-temp2 1.0d0
+                    *fluid-ambient-temperature*)
 
     ;; 2. buoyancy and vorticity confinement
     (let ((prog (fluid-p-forces f)))
@@ -595,6 +619,86 @@ blowdown and low between pulses, without anything having to say so."
                    (+ fresh *plume-oil-fraction*))))
     (values speed tg smoke mdot)))
 
+(defstruct (exhaust-flux (:constructor make-exhaust-flux))
+  "What went out of the exhaust over an interval, accumulated.
+
+Sampling EXHAUST-JET once a frame and treating the answer as the frame's
+exhaust is aliasing, and at engine speeds it is total aliasing: a
+revolution at 7000 rpm is 8.6 ms and a frame at 60 Hz is 16.7 ms, so a
+frame spans about two power strokes and the single sample lands wherever
+it happens to land.  The port is shut for most of the cycle, so most
+frames sample zero and see no exhaust at all; the occasional frame that
+catches the blowdown gets 300 m/s and holds it for the whole 16.7 ms.
+Neither is the frame's exhaust, and §6.3's claim that the plume pulses
+once per revolution cannot survive a sampler that misses most of the
+revolutions.
+
+So the flux is accumulated inside RUN-ENGINE!'s own substeps, which are
+chosen small enough to resolve the pressure rise at TDC and are therefore
+far more than small enough to resolve a port.  What the plume is then
+handed is the frame's *average*, which is the correct boundary condition
+for a step of that length — and which pulses by itself when the frame is
+short next to a revolution and smooths out when it is not, without
+anything deciding which regime it is in."
+  (seconds 0.0d0 :type double-float)      ; interval covered
+  (impulse 0.0d0 :type double-float)      ; ∫ speed dt, m
+  (smoke 0.0d0 :type double-float)        ; ∫ smoke-rate dt
+  (mass 0.0d0 :type double-float)         ; ∫ mdot dt, kg
+  (heat 0.0d0 :type double-float))        ; ∫ mdot T dt, kg·K
+
+(defun exhaust-flux-reset (flux)
+  (setf (exhaust-flux-seconds flux) 0.0d0
+        (exhaust-flux-impulse flux) 0.0d0
+        (exhaust-flux-smoke flux) 0.0d0
+        (exhaust-flux-mass flux) 0.0d0
+        (exhaust-flux-heat flux) 0.0d0)
+  flux)
+
+(defun exhaust-flux-accumulate (flux e s dt &key (throttle 0.25d0))
+  "One substep's worth.  Suitable as RUN-ENGINE!'s :ON-STEP."
+  (declare (type exhaust-flux flux) (type engine e) (type engine-state s))
+  (multiple-value-bind (speed tg smoke mdot) (exhaust-jet e s :throttle throttle)
+    (incf (exhaust-flux-seconds flux) dt)
+    (incf (exhaust-flux-impulse flux) (* speed dt))
+    (incf (exhaust-flux-smoke flux) (* smoke dt))
+    (incf (exhaust-flux-mass flux) (* mdot dt))
+    (incf (exhaust-flux-heat flux) (* mdot tg dt)))
+  flux)
+
+(defun fluid-inject-flux (f flux dt &key (engine *engine*) (reset t))
+  "Inject an accumulated FLUX over a fluid step of DT.  Returns the mean
+jet speed, m/s, and clears the flux.
+
+The averages are over the interval the flux covers, not over the part of
+it the port was open: a boundary condition applied for a whole frame has
+to carry the whole frame's momentum, and dividing by the open time
+instead would inject a blowdown that lasted all frame.
+
+DT is the *fluid's* step and is not the same number: the live window
+clamps the air's step where it does not clamp the engine's (§6.3), and
+what crosses between them is a rate per second, which is the one form
+that survives the two clocks running at different speeds."
+  (declare (type fluid f) (type exhaust-flux flux))
+  (let ((secs (exhaust-flux-seconds flux)))
+    (when (<= secs 0.0d0) (return-from fluid-inject-flux 0.0d0))
+    (let* ((speed (/ (exhaust-flux-impulse flux) secs))
+           (smoke (/ (exhaust-flux-smoke flux) secs))
+           (mass (exhaust-flux-mass flux))
+           ;; Mass-weighted, so the temperature is that of the gas that
+           ;; actually left rather than of the crank angles it left at.
+           (tg (if (plusp mass)
+                   (/ (exhaust-flux-heat flux) mass)
+                   *fluid-ambient-temperature*)))
+      (fluid-inject f dt
+                    :mouth (exhaust-mouth engine)
+                    :axis (v3 1 0 0)
+                    :radius (* 0.5d0 (engine-exhaust-stub-bore engine))
+                    :speed (min speed 340.0d0)
+                    :density-rate smoke
+                    :temperature tg)
+      (when reset (exhaust-flux-reset flux))
+      speed)))
+
 (defun fluid-inject-exhaust (f e s dt &key (throttle 0.25d0))
   "Put this step's exhaust into the air.  Returns the jet speed, m/s."
   (declare (type fluid f) (type engine e) (type engine-state s))
@@ -612,3 +716,60 @@ blowdown and low between pulses, without anything having to say so."
                   :density-rate smoke
                   :temperature tg)
     speed))
+
+;;; ---------------------------------------------------------------------
+;;; Framing
+;;;
+;;; FRAME-ENGINE-CAMERA sizes the view from the castings, which is right
+;;; until the engine is smoking: the domain runs three stub-lengths past
+;;; the mouth and nearly twice the head height above it, so an
+;;; engine-sized frame puts almost the whole plume off the right-hand
+;;; edge and shows a smudge at the border.  Framing the plume's box costs
+;;; some engine and is the difference between a smoking engine and an
+;;; engine with a stain beside it.
+
+(defparameter *plume-frame-reach* 0.68d0
+  "How much of the plume's box the live camera frames: 0 is the engine
+alone, 1 the whole domain.
+
+Two thirds rather than all of it, because most of the domain is
+deliberately empty air for the jet to spend itself in — §6.1 sizes it for
+the *solver*, not for the picture — and framing all of that would put the
+engine at a sixth of the width to show air that is nearly always clear.")
+
+(defun frame-plume-camera (e &key (width 960) (height 720) (azimuth 0.35)
+                                  (elevation 0.25)
+                                  (reach *plume-frame-reach*))
+  "A camera framing the engine and the air it smokes into.
+
+The box is the engine's own framing box grown towards the plume domain by
+REACH, so at REACH 0 this is FRAME-ENGINE-CAMERA and at 1 it is the whole
+solver domain."
+  (declare (type engine e))
+  (multiple-value-bind (o size) (fluid-domain e)
+    (let* ((base (frame-engine-camera e :width width :height height
+                                        :azimuth azimuth
+                                        :elevation elevation))
+           (tgt (camera-target base))
+           (fovy (camera-fovy base))
+           (r (float (engine-flywheel-radius e) 1.0d0))
+           (top (float (engine-head-height e) 1.0d0))
+           (bottom (- (+ (float (engine-web-radius e) 1.0d0) 0.014d0)))
+           (k (float reach 1.0d0)))
+      ;; Each face of the engine's box walks towards the matching face of
+      ;; the plume's.
+      (flet ((lerp (a b) (+ a (* k (- b a)))))
+        (let* ((x0 (lerp (- r) (float (v3x o) 1.0d0)))
+               (x1 (lerp r (float (+ (v3x o) (v3x size)) 1.0d0)))
+               (y0 (lerp bottom (float (v3y o) 1.0d0)))
+               (y1 (lerp top (float (+ (v3y o) (v3y size)) 1.0d0)))
+               (z1 (lerp r (float (+ (v3z o) (v3z size)) 1.0d0)))
+               (half-w (* 0.5d0 (- x1 x0)))
+               (half-h (* 0.5d0 (- y1 y0)))
+               (radius (sqrt (+ (* half-w half-w) (* half-h half-h)))))
+          (declare (ignorable z1))
+          (setf (camera-target base)
+                (v3 (* 0.5d0 (+ x0 x1)) (* 0.5d0 (+ y0 y1)) (v3z tgt))
+                (camera-distance base)
+                (float (* 1.2d0 (/ radius (tan (* 0.5d0 fovy)))) 1.0f0))
+          base)))))

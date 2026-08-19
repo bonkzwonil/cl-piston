@@ -705,17 +705,24 @@ building the renderer before the thermodynamics."
                  (dotimes (i 60)
                    (run-engine! engine st (/ 1.0d0 200)
                                 :controls (list :throttle 0.55d0)))
-                 (dotimes (i 240)
-                   (run-engine! engine st dt :controls (list :throttle 0.55d0))
-                   (fluid-inject-exhaust f engine st dt :throttle 0.55d0)
-                   (fluid-step f dt))
+                 (let ((flux (make-exhaust-flux)))
+                   (dotimes (i 240)
+                     (run-engine! engine st dt
+                                  :controls (list :throttle 0.55d0)
+                                  :on-step
+                                  (lambda (s sdt)
+                                    (exhaust-flux-accumulate flux engine s sdt
+                                                             :throttle 0.55d0)))
+                     (fluid-inject-flux f flux dt :engine engine)
+                     (fluid-step f dt)))
                  (with-offscreen (o width height)
-                   (let ((cam (frame-engine-camera engine :width width
-                                                          :height height
-                                                          :azimuth 0.75
-                                                          :elevation 0.22)))
-                     ;; back off, because the plume is most of the picture
-                     (setf (camera-distance cam) (* 2.2 (camera-distance cam)))
+                   (let ((cam (frame-plume-camera engine :width width
+                                                         :height height
+                                                         :azimuth 0.75
+                                                         :elevation 0.22)))
+                     ;; Exactly the framing the window opens on, so the
+                     ;; documentation picture is a picture of what running
+                     ;; the program looks like.
                      (bind-offscreen o)
                      (gl:clear-color 0.05 0.06 0.08 1.0)
                      (gl:clear :color-buffer :depth-buffer)

@@ -1238,3 +1238,128 @@ you have carefully computed and cannot see.
 Both were found by printing the column density rather than by staring at the
 frame, which is the same lesson as the divergence, one order of magnitude
 further downstream.
+
+### A plume that was rendered, tested, documented and not there
+
+M6 was finished, merged, and reported as working. It was not: at the
+resolution the live window runs at, the smoke density field was **exactly
+zero**.
+
+Not faint, not subtly wrong — zero, everywhere, always. And every one of the
+things that should have caught it agreed the milestone was fine. The
+projection tests passed. The obstacle tests passed. The coupling tests passed
+— the exhaust jet really did produce 109 units of smoke at quarter throttle,
+correctly, from the port flow. `THE-PLUME-IS-DRAWN` passed, having compared
+two renders and found they differed. The gallery image showed a plume. The
+acceptance criteria in the concept document were all met, and the one thing
+nobody had is what the program does when you run it.
+
+The cause is a grid lottery. The exhaust stub is voxelised solid *through*,
+so the source disc — one cell deep, centred on the mouth plane — had half its
+volume inside metal by construction, and that half is discarded by the
+`is_solid` guard in the inject kernel. Whether the remaining half survived
+depended on where the grid lines fell. `ENGINE-SOLID-FRACTION` supersamples
+two points per axis, so a cell straddling the mouth scores exactly 0.5, and
+`>=` sends the tie to solid. At cells-x 48 and 72 every cell the disc touched
+came out solid; at 24, 40, 60, 84 and 96 half of them did not.
+
+Every plume test ran at 24 or 40. `*FLUID-CELLS-X*` is 72.
+
+That is the entry. Not the fix, which is obvious once stated — put the source
+wholly on the open-air side of the mouth and make it two cells deep, so an
+open cell is reached whatever the alignment — but the shape of the failure. A
+test suite that pins its own resolution is testing a different program from
+the one that ships, and it will do so silently and forever. The new test
+sweeps 48, 60, 72, 84 and 96 and demands smoke at each, which is the check
+that would have cost five minutes and saved the milestone.
+
+### The pressure said open and the divergence said wall
+
+With the source fixed, the plume piled against the downstream face of the
+domain and stood there as a flat vertical slab — the one shape no plume has.
+
+§6.2 says the domain edges are open. The Jacobi and projection kernels
+implemented that faithfully: pressure outside the domain is zero, which is
+the boundary condition for an outlet. The divergence kernel, twenty lines
+above them, returned `0.0` for any face on the boundary — which is a wall.
+Its own comment said the edge was open. The two kernels had been written to
+different specifications and neither of them was wrong on its own.
+
+What makes this worth an entry is that a sealed box is not merely an ugly
+boundary condition, it is an unsatisfiable one. Incompressible flow in a
+closed volume requires the net flux through its surface to be zero; a source
+inside one makes that flux positive; the Poisson equation for the pressure
+then has **no solution**, and the sweeps were grinding towards a residual
+that did not exist. Opening the edge is what makes the problem well posed,
+and the measurement agrees: at 400 sweeps the residual reduction went from
+246× to 547×. A bug fix that improves convergence was a bug in the *problem*,
+not in the solver.
+
+### The boundary that painted itself across the grid
+
+Then the plume held its shape for four seconds and dissolved. Peak density
+fell from 33 to 0.12 while the total mass in the field went *up* — a field
+turning into uniform haze.
+
+Semi-Lagrangian advection traces backwards from each cell and reads the field
+where the parcel came from. When that point lies outside the domain, the
+kernel clamped it to the edge and read the boundary texel. That is a specific
+and false claim: that whatever sits on the edge of the box is an infinite
+reservoir of itself.
+
+At small Courant numbers only a rim of cells can trace past the boundary and
+the claim never matters. An exhaust jet does not offer small Courant numbers:
+at 40 m/s of frame-averaged bulk velocity, a 4.8 mm cell and a 16.7 ms step,
+the trace is over a hundred cells and most of the grid reaches the boundary.
+Every one of those cells read the same handful of edge texels, and the plume
+was not diffused away — it was *overwritten*.
+
+Outside the box is still, clean, ambient air. Saying so is three lines, and
+it is the difference between a plume that survives and one that becomes fog.
+The general lesson is that a clamp is never neutral: it is an extrapolation,
+and it deserves to be chosen rather than inherited from the texture sampler's
+default.
+
+### Half the frames had no exhaust in them
+
+The last of them is not a bug in the fluid at all. §6.3's whole claim is that
+the source is the engine rather than a timer, and the acceptance criterion is
+that the plume pulses once per revolution. It was being sampled once per
+frame.
+
+A revolution at 7000 rpm is 8.6 ms. A frame at 60 Hz is 16.7 ms. So a frame
+spans about two power strokes, and reading `EXHAUST-JET` at the end of it
+lands wherever it happens to land: measured over forty frames, **nineteen saw
+no exhaust whatsoever**, and the ones that caught a blowdown injected 212 m/s
+and held it for the entire frame. The mean over many frames was right —
+19.14 m/s point-sampled against 18.96 accumulated — which is exactly what
+makes this kind of error survive review. It is an unbiased estimator of a
+quantity that no single frame is allowed to get wrong.
+
+`RUN-ENGINE!` already chooses substeps small enough to resolve the pressure
+rise at TDC, and already exposes them through `:ON-STEP`, which §7.4's sound
+uses for the same reason. Accumulating the exhaust flux over those substeps
+and handing the fluid the frame's *average* costs nothing and fixes it: zero
+silent frames at 7000 rpm.
+
+The half of this that needed a separate test is that the fix must not be a
+low-pass filter. An accumulator that returned the long-run average would pass
+every check above and quietly destroy the pulse the section exists to
+produce. At 1200 rpm, where a frame is a third of a revolution and the port
+genuinely is shut for most frames, 18 of 40 frames still come out quiet. That
+is the pulse surviving, and it is asserted separately.
+
+### What all four had in common
+
+A missing source renders as a clear day. A sealed box renders as a wall of
+smoke. An overwritten field renders as haze. An aliased source renders as a
+jet. Every one of these failures produces a picture that a person looking at
+the screen would accept, and three of the four were *more* plausible-looking
+than some of the correct intermediate states.
+
+Not one was found by looking at a frame. They were found by printing peak
+density against resolution, residual against sweep count, and
+frames-with-no-exhaust against rpm. The collocated-grid entry above says the
+same thing about the solver; this says it about everything downstream of it.
+Smoke is the part of this program whose correctness the eye is least equipped
+to judge, and it is the part that looks most convincing when wrong.

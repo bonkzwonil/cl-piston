@@ -172,6 +172,10 @@
    #:fluid-nx #:fluid-ny #:fluid-nz #:fluid-h #:fluid-origin
    #:draw-plume #:*plume-steps* #:*plume-opacity*
    #:fluid-inject-exhaust #:exhaust-jet #:exhaust-mouth
+   #:exhaust-flux #:make-exhaust-flux #:exhaust-flux-reset
+   #:exhaust-flux-accumulate #:exhaust-flux-seconds
+   #:exhaust-flux-impulse #:exhaust-flux-smoke #:exhaust-flux-mass
+   #:fluid-inject-flux #:frame-plume-camera #:*plume-frame-reach*
    #:*plume-oil-fraction* #:*plume-smoke-gain*
    #:fluid-clear-solid #:*fluid-cells-x* #:*fluid-ambient-temperature*
    #:*fluid-jacobi-iterations* #:*fluid-buoyancy* #:*fluid-confinement*
