@@ -9,7 +9,14 @@
 (defsystem "cl-piston"
   :description "A two-stroke piston engine, simulated — numeric core."
   :author "Mathias Menzel-Nielsen"
-  :version "0.2.0"                      ; milestone M1 — kinematics and dynamics
+  ;; The single source of truth for the version.  The build script stamps
+  ;; it into the binary, both packaging scripts name their output from it,
+  ;; and both release workflows refuse a tag that disagrees with it — so
+  ;; this line is the one place it is written down.  See docs/shipping.md.
+  ;;
+  ;; 0.6.0: M0-M5 and M4.1 done, M6 the plume next.  Pre-1.0 because §9's
+  ;; milestone list is not finished, not because anything here is unsound.
+  :version "0.6.0"
   :depends-on ()                        ; the core stays dependency-free
   :serial t
   :pathname "src"
