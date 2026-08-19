@@ -675,10 +675,35 @@ coincide with it.
 
 The default view is a half section, because the whole point is seeing inside.
 
-A user-movable clip plane through `gl_ClipDistance`, plus a stencil pass that
-fills the cut face so severed metal reads as solid rather than hollow. The
-plane is on a slider (§8) and sweeping it through the engine is one of the
-better ways to understand where the transfer passages actually go.
+A user-movable clip plane through `gl_ClipDistance`. The plane is on a slider
+(§8) and sweeping it through the engine is one of the better ways to
+understand where the transfer passages actually go.
+
+**What fills the cut, and what M2 actually built.** The plan was a stencil
+pass that finds where the solid crosses the plane and fills it with a flat
+cap. What is there instead is simpler: back-face culling is off, so once the
+front of a part is clipped away what remains visible is the *inside of its far
+wall* — and the fragment shader flips the normal and shades that as cut
+material. For a machine of nested cylinders — a bore, a piston, a skirt, a
+crankcase — the inside of the far wall is very nearly where a flat cap would
+be, for a fraction of the machinery and none of the requirement that every
+part be watertight in the stencil's sense.
+
+It is not the same thing and the difference is worth stating: a true cap is
+flat and in the plane, this follows the far surface, and on a part with a
+complex interior the two diverge. The stencil pass remains available if a part
+ever needs it.
+
+**Cut material is drawn in a contrasting warm tone**, and this is the one
+place the picture uses a convention rather than a physical quantity. It earns
+the exception twice. Hatching a section in a contrasting tone is how
+engineering drawings have separated "surface you could touch" from "surface
+the cut made" for two centuries, so it reads instantly. And it solves a
+problem that only appears once a section exists: in a cutaway most of what is
+visible *is* cut, so shading cut metal as pale metal — which is what it looks
+like in life — turns the whole frame into one bright mass with the outside
+indistinguishable from the inside. Warm cut against cool castings separates
+them at a glance.
 
 ### 5.4 The gas — the beautiful part, and the honest caveat
 
@@ -1197,11 +1222,29 @@ plausible constant ω. Deleting it from a scratch copy drifts the energy by
 0.98% over thirteen revolutions and turns the suite red — so the test does
 what its docstring claims, and that is now known rather than hoped.
 
-**M2 — the renderer and the window.** Procedural meshes, orbit camera, section
-plane, shading, GLFW window, the clock. Drag the flywheel and watch the
-mechanism turn. *First time you can see anything*, and it comes before the
-thermodynamics deliberately — a wrong port height is instantly obvious in a
-picture and nearly invisible in a number.
+**M2 — the renderer and the window. ✅ done.** Procedural meshes, orbit camera,
+section plane, shading, GLFW window, the clock. *First time you can see
+anything*, and it comes before the thermodynamics deliberately — a wrong port
+height is instantly obvious in a picture and nearly invisible in a number.
+
+Verified: render suite 65 checks green on **both** backends — GL 4.5.0 NVIDIA
+580.159.04 / RTX 3070, and GL 4.5 core Mesa 26.0.2 llvmpipe in software —
+nothing skipped on either. `make gallery` writes six frames, four of them at
+port events derived from §3.1, and `docs/images/11-exhaust-opens.png` is the
+one that makes the argument above: the crown is level with the top edge of the
+exhaust window, at 94.9° ATDC, because the same number put both of them there.
+
+Every part is generated from the parameter block and nothing here carries a
+dimension of its own, which is tested rather than asserted: build the engine
+with a 50 mm stroke instead of 39.2 and the barrel gets taller, the deck drops
+and the crank throw grows.
+
+Dragging the flywheel is **not** in M2 after all. It needs mouse picking
+against the mechanism's geometry, which belongs with the rest of the
+interaction at M8; until then the up and down arrows apply drive and brake
+torque, which is §3.9's equation of motion with the gas force at atmosphere
+and is enough to watch the flywheel do its job on the coast-down. The
+milestone list above has been corrected.
 
 **M3 — it fires.** `engine/gas`, `engine/scavenge`, `engine/cycle`: the 0D
 thermodynamics, port flow, Wiebe, Woschni, Benson–Brandham. *Ends when the
@@ -1236,7 +1279,9 @@ timing wheel, the readouts.
 
 **M8 — the controls.** Kick-start by dragging, the sliders, preset views, the
 key legend. *Ends when* someone who has not read this document can sit down
-and get it running.
+and get it running. Picking the flywheel with the mouse lands here rather than
+at M2, where it was first listed: it needs a ray cast against the mechanism,
+which is interaction work and not rendering work.
 
 **M9 — the exhaust pipe, and the note it makes.** Quasi-1D unsteady gas
 dynamics in a divergent–convergent expansion chamber: the mesh method over the

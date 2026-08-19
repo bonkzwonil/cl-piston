@@ -41,9 +41,14 @@
   :components ((:file "png")
                (:file "egl")
                (:file "offscreen")
-               ;; The M0 acceptance frame.  Deleted at M2, when
-               ;; render/mesh.lisp builds the engine for real.
-               (:file "smoke"))
+               ;; §5.2 — the engine as geometry, generated from
+               ;; engine/params and from nothing else.
+               (:file "mesh")
+               (:file "camera")
+               (:file "shaders")
+               (:file "scene")
+               ;; The flat section on the front of the README (§5.1).
+               (:file "poster"))
   :in-order-to ((test-op (test-op "cl-piston/render-test"))))
 
 (defsystem "cl-piston/audio"
@@ -60,6 +65,16 @@
                ;; audio/source.lisp radiates from real port flow.
                (:file "tone"))
   :in-order-to ((test-op (test-op "cl-piston/audio-test"))))
+
+(defsystem "cl-piston/live"
+  :description "Interactive window: GLFW, orbit camera, the section plane (§8)."
+  ;; The same preload as the headless path, and for the same reason: the
+  ;; window's GL and the process's GL have to be one implementation (§5.8).
+  :defsystem-depends-on ("cl-piston-gl-preload")
+  :depends-on ("cl-piston/render" "cl-glfw3")
+  :serial t
+  :pathname "src/live"
+  :components ((:file "window")))
 
 (defsystem "cl-piston/test"
   :description "Test suite for the cl-piston core.  No GPU, no sound card."

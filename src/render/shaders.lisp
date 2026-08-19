@@ -1,0 +1,143 @@
+;;;; render/shaders.lisp — GLSL for the solids (§5.1, §5.3).
+;;;;
+;;;; One program at M2.  The gas volumes of §5.4, the flame of §5.5 and
+;;;; the arrows of §5.6 each get their own later; there is no point in a
+;;;; material system before there is a second material that needs one.
+;;;;
+;;;; Two things here are worth reading rather than skimming: the clip
+;;;; plane, which is what makes the section of §5.3 work at all, and the
+;;;; treatment of back faces, which is what stops the section from looking
+;;;; like a hole.
+
+(in-package #:cl-piston)
+
+(defparameter *solid-vertex-glsl* "#version 450 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_normal;
+
+uniform mat4 u_model;
+uniform mat4 u_viewproj;
+uniform vec4 u_section;   // xyz = plane normal, w = offset.  Keep n·p <= w.
+
+out vec3 v_world;
+out vec3 v_normal;
+
+void main() {
+    vec4 world = u_model * vec4(a_pos, 1.0);
+    v_world = world.xyz;
+    // The model transforms are rigid — rotations and translations only
+    // (see render/mesh.lisp), so the plain upper 3x3 carries normals
+    // correctly and no inverse transpose is needed.  If a non-uniform
+    // scale ever appears, this is the line that has to change.
+    v_normal = mat3(u_model) * a_normal;
+
+    // The section (5.3).  Everything on the far side of the plane is
+    // discarded before rasterisation, so the cut costs nothing per pixel
+    // and works on geometry the fragment shader never sees.
+    gl_ClipDistance[0] = u_section.w - dot(u_section.xyz, world.xyz);
+
+    gl_Position = u_viewproj * world;
+}
+")
+
+(defparameter *solid-fragment-glsl* "#version 450 core
+in vec3 v_world;
+in vec3 v_normal;
+out vec4 frag;
+
+uniform vec3 u_eye;
+uniform vec3 u_albedo;
+uniform float u_gloss;
+
+// Three lights, and none of them is physical.  A key from over the
+// viewer's shoulder to read the form, a cool fill from the opposite side
+// so the shadowed half is not black, and a rim from behind to separate
+// one grey part from the grey part behind it -- which is the whole
+// problem with drawing a machine that is entirely made of one material.
+const vec3 KEY_DIR  = normalize(vec3( 0.45, 0.80,  0.60));
+const vec3 FILL_DIR = normalize(vec3(-0.60, 0.15, -0.45));
+const vec3 KEY_COL  = vec3(1.00, 0.97, 0.92);
+const vec3 FILL_COL = vec3(0.30, 0.36, 0.48);
+
+// The colour of cut material.  This is the one place the picture uses a
+// convention rather than a physical quantity, and it is worth the
+// exception: hatching a section in a contrasting tone is how engineering
+// drawings have distinguished \"surface you could touch\" from \"surface
+// the cut made\" for two centuries, and the eye reads it instantly.
+//
+// It also solves a problem that only appears once a section exists. In a
+// cutaway most of what is visible is cut, so shading cut material as
+// pale metal — which is what it looks like in life — turns the whole
+// frame into one bright mass with the outside indistinguishable from the
+// inside. A warm cut against cool castings separates them at a glance.
+const vec3 CUT_TINT = vec3(0.86, 0.66, 0.42);
+
+void main() {
+    vec3 n = normalize(v_normal);
+    vec3 view = normalize(u_eye - v_world);
+
+    // A back face is only visible because the section plane removed what
+    // was in front of it, so what you are looking at is the inside of the
+    // far wall -- the cut.  Flipping the normal makes it shade as a
+    // surface rather than as an unlit hole, and lightening the albedo
+    // reads as freshly machined metal against the cast outside.
+    //
+    // This is not a true section cap: a cap would be flat, in the plane,
+    // and would need a stencil pass over closed geometry to find where
+    // the solid is.  This is the inside of the far half of the part, and
+    // for nested cylinders -- a bore, a piston, a skirt -- it is very
+    // nearly the same picture for a fraction of the machinery.  5.3
+    // records the difference.
+    float facing = gl_FrontFacing ? 1.0 : -1.0;
+    n *= facing;
+    vec3 albedo = gl_FrontFacing ? u_albedo : mix(u_albedo, CUT_TINT, 0.80);
+    float gloss = gl_FrontFacing ? u_gloss : 0.10;
+
+    float key = max(dot(n, KEY_DIR), 0.0);
+    float fill = max(dot(n, FILL_DIR), 0.0);
+
+    // Blinn-Phong: the half vector, not the reflection vector.  Cheaper,
+    // and better behaved at grazing angles, which a cylinder has rather a
+    // lot of.
+    vec3 h = normalize(KEY_DIR + view);
+    float spec = pow(max(dot(n, h), 0.0), mix(12.0, 90.0, gloss)) * gloss;
+
+    // Fresnel-ish rim.  On a scene of grey cylinders in front of other
+    // grey cylinders this does more for legibility than the key light.
+    float rim = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.35;
+
+    vec3 c = albedo * (0.055 + 1.00 * key)
+           + albedo * FILL_COL * fill * 0.60
+           + KEY_COL * spec
+           + vec3(0.55, 0.65, 0.85) * rim;
+
+    // A gentle filmic knee, so a specular highlight rolls off instead of
+    // clipping to a flat white patch.  The denominator sets where the
+    // roll-off starts; 1.6 keeps the midtones where the form is legible
+    // instead of compressing everything toward white, which is what a
+    // scene made entirely of light grey metal will otherwise do.
+    c = c / (c + vec3(1.60));
+    c = pow(c, vec3(1.0 / 2.2));
+    frag = vec4(c, 1.0);
+}
+")
+
+(defparameter *background-vertex-glsl* "#version 450 core
+out vec2 v_uv;
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    v_uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+")
+
+(defparameter *background-fragment-glsl* "#version 450 core
+in vec2 v_uv;
+out vec4 frag;
+// A vertical gradient, dark enough that a rim light reads against it and
+// not so dark that the crankcase disappears into it.
+void main() {
+    vec3 c = mix(vec3(0.030, 0.033, 0.040), vec3(0.075, 0.082, 0.098), v_uv.y);
+    frag = vec4(c, 1.0);
+}
+")

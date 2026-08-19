@@ -185,59 +185,295 @@ when a context is bad: clear to a known colour, read it back."
                            "#version 450 core
                             void main() { this is not glsl }"))))
 
-(test m0-frame-is-drawn-and-is-not-black
-  "M0's acceptance criterion, in one test: a compiled and linked GLSL 450
-program draws through a multisampled FBO, is read back, and the result is
-neither uniform nor empty.
+;;; ------------------------------------------------------- §5.2 meshes
+;;;
+;;; No GL needed for any of these: a mesh is an array of numbers until
+;;; somebody uploads it.  They run on a machine with no driver, which is
+;;; where most of the mistakes a generated mesh makes are catchable.
 
-Checks structure rather than exact pixels — the frame is a sketch and
-will be deleted at M2, so pinning its pixels would only pin a drawing."
-  (with-gl-or-skip (c :width 240 :height 300)
-    (pist:with-offscreen (o 240 300)
-      (pist:draw-smoke-frame o :theta 0.7d0)
-      (let* ((px (pist:read-offscreen o))
-             (n (length px))
-             (sum 0) (lo 255) (hi 0)
-             (distinct (make-hash-table)))
-        (dotimes (i n)
-          (let ((v (aref px i)))
-            (incf sum v)
-            (setf lo (min lo v) hi (max hi v))
-            (setf (gethash v distinct) t)))
-        (let ((mean (/ (float sum) n)))
-          (is-true (> mean 5.0) "frame is essentially black (mean ~,1f)" mean)
-          (is-true (< mean 250.0) "frame is essentially white (mean ~,1f)" mean)
-          (is-true (> (- hi lo) 100) "frame has almost no contrast (~d..~d)" lo hi)
-          ;; a real shaded frame has many distinct levels; a clear to a
-          ;; constant would have one, and a broken program often three
-          (is-true (> (hash-table-count distinct) 40)
-                   "only ~d distinct byte values — is anything being shaded?"
-                   (hash-table-count distinct)))))))
+(defparameter *parts*
+  '(:crankcase :barrel :head :crank :flywheel :rod :piston))
 
-(test m0-frame-tracks-the-crank
-  "The frame is drawn from a piston position the *model* computed (§2.1).
-Two different crank angles must therefore produce two different pictures
-— if they do not, the uniform is not reaching the shader and the frame is
-decorative rather than driven."
-  (with-gl-or-skip (c :width 200 :height 260)
-    (pist:with-offscreen (o 200 260)
-      (pist:draw-smoke-frame o :theta 0.0d0)
-      (let ((tdc (copy-seq (pist:read-offscreen o))))
-        (pist:draw-smoke-frame o :theta pi)
-        (let* ((bdc (pist:read-offscreen o))
-               (differing (loop for i below (length bdc)
-                                count (/= (aref bdc i) (aref tdc i)))))
-          (is-true (> differing (floor (length bdc) 20))
-                   "TDC and BDC frames differ in only ~d of ~d bytes"
-                   differing (length bdc)))))))
+(defun build-part (e name)
+  (ecase name
+    (:crankcase (pist:make-crankcase-mesh e))
+    (:barrel (pist:make-barrel-mesh e))
+    (:head (pist:make-head-mesh e))
+    (:crank (pist:make-crank-mesh e))
+    (:flywheel (pist:make-flywheel-mesh e))
+    (:rod (pist:make-rod-mesh e))
+    (:piston (pist:make-piston-mesh e))))
 
-(test m0-smoke-writes-a-png
-  "The whole M0 graphics path, as `make smoke` runs it."
-  (if (gl-available-p)
-      (let ((path (pist:m0-smoke :path (test-png-path "m0-smoke.png")
-                                 :width 240 :height 300)))
-        (is-true (probe-file path))
-        (multiple-value-bind (w h) (decode-png-header path)
-          (is (= 240 w))
-          (is (= 300 h))))
-      (no-gl "the `make smoke` path")))
+(test every-part-is-a-closed-solid
+  "**The test the mesh builder exists to pass.**  Enclosed volume by the
+divergence theorem is positive only if the surface closes *and* every
+triangle is wound outward, so one number catches both of the mistakes a
+generated mesh actually makes: a missing face, and a profile traversed
+the wrong way round.
+
+Both were made while writing render/mesh.lisp, and both were found here
+rather than by looking at a picture — an inside-out solid renders as
+something perfectly plausible until the section plane cuts it."
+  (let ((e (pist:make-engine)))
+    (dolist (name *parts*)
+      (let* ((m (build-part e name))
+             (v (pist:mesh-volume m)))
+        (is-true (> v 0.0d0)
+                 "~a encloses ~,3f cm³ — negative or zero means it is ~
+                  inside out or has a hole in it" name (* 1d6 v))
+        (is-true (pist:mesh-normals-are-unit-p m) "~a has a non-unit normal" name)
+        (is-true (> (pist:mesh-triangle-count m) 0))))))
+
+(test the-flywheel-is-the-disc-it-claims-to-be
+  "A part whose volume has a closed form, checked against it.  The mesh
+is a 64-sided prism inscribed in the circle, so it comes out a fraction
+*under* π·r²·w — and by the amount a 64-gon should, not by an arbitrary
+amount."
+  (let* ((e (pist:make-engine))
+         (m (pist:make-flywheel-mesh e))
+         (r (pist:engine-flywheel-radius e))
+         (w (pist:engine-flywheel-width e))
+         (analytic (* pi r r w))
+         (measured (pist:mesh-volume m))
+         (n 64)
+         ;; area of a regular n-gon inscribed in radius r, over the circle
+         (inscribed (/ (* n (sin (/ (* 2 pi) n)) 0.5d0) pi)))
+    (is-about (* analytic inscribed) measured (* 1d-3 analytic))))
+
+(test parts-are-the-size-the-parameter-block-says
+  "Tolerances are 1 µm rather than the 1 nm used elsewhere, and that is not
+slack: mesh vertices are single-float (§4.2 — they are going into a vertex
+buffer), and near 0.1 m a single-float step is about 7 nm.  Asking for
+more precision than the storage has is a test that fails for a reason
+that has nothing to do with the geometry."
+  (let ((e (pist:make-engine)))
+    ;; the piston fills the bore, less a running clearance
+    (multiple-value-bind (x0 y0 z0 x1 y1 z1) (pist:mesh-bounds (build-part e :piston))
+      (declare (ignore y0 z0 z1))
+      (is-about (* 0.5d0 (pist:engine-bore e)) x1 0.001d0)
+      (is-about (- (* 0.5d0 (pist:engine-bore e))) x0 0.001d0)
+      (is-about 0.0d0 y1 1d-6))                ; built with the crown at zero
+    ;; the barrel runs from the deck to the crown's TDC height
+    (multiple-value-bind (x0 y0 z0 x1 y1 z1) (pist:mesh-bounds (build-part e :barrel))
+      (declare (ignore x0 z0 x1 z1))
+      (is-about (pist:engine-deck-height e) y0 1d-6)
+      (is-about (pist:crown-tdc-height e) y1 1d-6))
+    ;; and the rod is the length §3.2 integrates
+    (multiple-value-bind (x0 y0 z0 x1 y1 z1) (pist:mesh-bounds (build-part e :rod))
+      (declare (ignore x0 z0 x1 z1))
+      (is-true (< y0 0.0d0))                   ; big end straddles the origin
+      (is-about (pist:engine-rod e) (- y1 0.009d0) 0.001d0))))
+
+(test the-geometry-follows-the-parameter-block
+  "**§2.1, as a test.**  Change the stroke and the drawing must change with
+it — because there is one parameter block and the mesh builder reads
+*it*, not a copy.  A renderer with its own dimensions would pass every
+other test in this file and still be drawing a different engine from the
+one being simulated."
+  (let* ((a (pist:make-engine :stroke-mm 39.2d0))
+         (b (pist:make-engine :stroke-mm 50.0d0)))
+    ;; a longer stroke puts the crown higher at TDC and the deck lower
+    (is-true (> (pist:crown-tdc-height b) (pist:crown-tdc-height a)))
+    (is-true (< (pist:engine-deck-height b) (pist:engine-deck-height a)))
+    ;; so the barrel is taller
+    (flet ((barrel-height (e)
+             (multiple-value-bind (x0 y0 z0 x1 y1 z1)
+                 (pist:mesh-bounds (pist:make-barrel-mesh e))
+               (declare (ignore x0 z0 x1 z1))
+               (- y1 y0))))
+      (is-true (> (barrel-height b) (barrel-height a))
+               "a 50 mm stroke did not make a taller barrel than a 39.2 mm one"))
+    ;; and the crank throw follows too
+    (flet ((throw-radius (e)
+             (multiple-value-bind (x0 y0 z0 x1 y1 z1)
+                 (pist:mesh-bounds (pist:make-crank-mesh e))
+               (declare (ignore x0 y0 z0 x1 z1))
+               y1)))
+      (is-true (> (throw-radius b) (throw-radius a))))))
+
+(test the-inlet-window-is-where-the-skirt-uncovers-it
+  "The one place the drawing and the physics describe the same edge from
+opposite ends.  §3.3 derives the inlet's *timing* from a crown descent;
+§5.2 has to draw a window that the *skirt* uncovers at exactly that
+descent.  If the two disagree, the timing stays right and the picture
+lies — which is the failure §2.1 exists to prevent, and the only way to
+catch it is to state the identity."
+  (let* ((e (pist:make-engine))
+         (p (pist:port-of e :inlet))
+         (theta (pist:crank-angle-at-descent e (pist:port-threshold p))))
+    ;; at the threshold descent the skirt's lower edge is exactly at the
+    ;; window's bottom edge, so the window has just closed
+    (is-about (- (pist:port-window-top e p) (pist:port-height p))
+              (pist:skirt-bottom-height e theta) 1d-12)
+    (is-about 0.0d0 (pist:port-uncovered-depth e p theta) 1d-12)
+    ;; and at TDC the skirt has cleared the whole window
+    (is-true (>= (pist:skirt-bottom-height e 0.0d0) (pist:port-window-top e p)))
+    (is-about (pist:port-height p) (pist:port-uncovered-depth e p 0.0d0) 1d-12)))
+
+(test the-barrel-has-a-hole-where-each-port-is
+  "The windows are real openings, not painted patches (§5.2).  A tube with
+holes in it encloses less than the same tube without them, by about the
+volume of the material removed — so the difference is checkable without
+looking at a single pixel."
+  (let* ((e (pist:make-engine))
+         (ri (* 0.5d0 (pist:engine-bore e)))
+         (ro (pist:engine-barrel-radius e))
+         (solid (pist:make-barrel-mesh (pist:make-engine :ports (list
+                  (pist:make-port :name :exhaust :kind :crown
+                                  :threshold-mm 23.7d0 :height-mm 0.0d0
+                                  :width-mm 25.0d0)))))
+         (ported (pist:make-barrel-mesh e))
+         (removed (- (pist:mesh-volume solid) (pist:mesh-volume ported))))
+    ;; every window contributes roughly (arc × height × wall thickness)
+    (let ((expected
+            (loop for p in (pist:engine-ports e)
+                  sum (* (pist:port-count p)
+                         (* 2.0d0 (asin (min 1.0d0 (/ (* 0.5d0 (pist:port-width p)) ri))))
+                         (* 0.5d0 (+ ri ro))
+                         (pist:port-height p)
+                         (- ro ri)))))
+      (is-true (> removed (* 0.6d0 expected))
+               "only ~,2f cm³ of wall was removed; the windows should take ~
+                about ~,2f" (* 1d6 removed) (* 1d6 expected))
+      (is-true (< removed (* 1.5d0 expected))
+               "~,2f cm³ removed is far more than the ~,2f the windows are"
+               (* 1d6 removed) (* 1d6 expected)))))
+
+;;; ---------------------------------------------- §5.1 the drawn frame
+;;;
+;;; From here a context is needed again.  These are the tests that say the
+;;; scene reaches the screen; the ones above say the geometry is right
+;;; before it gets there.
+
+(defun frame-stats (px)
+  "(values mean spread distinct) over a captured frame."
+  (let ((sum 0) (lo 255) (hi 0) (seen (make-hash-table)))
+    (dotimes (i (length px))
+      (let ((v (aref px i)))
+        (incf sum v) (setf lo (min lo v) hi (max hi v) (gethash v seen) t)))
+    (values (/ (float sum) (length px)) (- hi lo) (hash-table-count seen))))
+
+(test the-engine-is-drawn-and-is-shaded
+  "M2's acceptance criterion in one test: the parts of §5.2 go through the
+program of §5.1 into a multisampled FBO and come back as a shaded frame.
+
+Checks structure rather than pixels.  Pinning an image would pin a
+lighting decision, and the lighting is going to change at M4 when there
+is glowing gas behind the piston."
+  (with-gl-or-skip (c :width 320 :height 240)
+    (pist:with-offscreen (o 320 240)
+      (let ((s (pist:make-engine-scene)))
+        (unwind-protect
+             (progn
+               (pist:bind-offscreen o)
+               (gl:clear-color 0.0 0.0 0.0 1.0)
+               (gl:clear :color-buffer-bit :depth-buffer-bit)
+               (pist:draw-engine s pist:*engine* 0.9d0
+                                 (pist:frame-engine-camera pist:*engine*
+                                                           :width 320 :height 240)
+                                 :section 0.0d0)
+               (gl:finish)
+               (multiple-value-bind (mean spread distinct)
+                   (frame-stats (pist:read-offscreen o))
+                 (is-true (> mean 8.0) "frame is essentially black (mean ~,1f)" mean)
+                 (is-true (< mean 245.0) "frame is essentially white (mean ~,1f)" mean)
+                 (is-true (> spread 120) "almost no contrast (~d levels apart)" spread)
+                 ;; a shaded solid has a continuum of levels; a flat fill
+                 ;; or a broken program has a handful
+                 (is-true (> distinct 60)
+                          "only ~d distinct byte values — is anything being ~
+                           shaded?" distinct)))
+          (pist:destroy-scene s))))))
+
+(defun capture-at (o s theta &key (section 0.0d0))
+  (pist:bind-offscreen o)
+  (gl:clear-color 0.0 0.0 0.0 1.0)
+  (gl:clear :color-buffer-bit :depth-buffer-bit)
+  (pist:draw-engine s pist:*engine* theta
+                    (pist:frame-engine-camera pist:*engine*
+                                              :width (pist:offscreen-width o)
+                                              :height (pist:offscreen-height o))
+                    :section section)
+  (gl:finish)
+  (copy-seq (pist:read-offscreen o)))
+
+(defun fraction-differing (a b)
+  (/ (float (loop for i below (length a) count (/= (aref a i) (aref b i))))
+     (length a)))
+
+(test the-mechanism-moves-with-the-crank
+  "§2.1 again, on the far side of the GPU: two crank angles must produce
+two different pictures.  If they do not, the model matrices are not
+reaching the shader and the engine is a photograph."
+  (with-gl-or-skip (c :width 300 :height 240)
+    (pist:with-offscreen (o 300 240)
+      (let ((s (pist:make-engine-scene)))
+        (unwind-protect
+             (let ((tdc (capture-at o s 0.0d0))
+                   (bdc (capture-at o s pi)))
+               ;; 2%, not 20%.  Most of the frame is background, barrel and
+               ;; crankcase, none of which move; what moves is the piston,
+               ;; rod and crank, and in a sectioned view much of that is
+               ;; behind the cut.  A few per cent of bytes changing is what
+               ;; a moving mechanism in a static case actually looks like,
+               ;; and a threshold set by intuition rather than by measuring
+               ;; would have failed a working renderer.
+               (is-true (> (fraction-differing tdc bdc) 0.02)
+                        "TDC and BDC frames differ in only ~,1f% of bytes"
+                        (* 100 (fraction-differing tdc bdc))))
+          (pist:destroy-scene s))))))
+
+(test the-section-plane-opens-the-engine
+  "§5.3.  Cutting must change the picture, and must change it a lot — a
+clip plane that silently failed to enable would leave the two frames
+identical, which is a mistake with no other symptom."
+  (with-gl-or-skip (c :width 300 :height 240)
+    (pist:with-offscreen (o 300 240)
+      (let ((s (pist:make-engine-scene)))
+        (unwind-protect
+             (let ((whole (capture-at o s 0.9d0 :section nil))
+                   (cut (capture-at o s 0.9d0 :section 0.0d0)))
+               (is-true (> (fraction-differing whole cut) 0.10)
+                        "sectioning changed only ~,1f% of the frame"
+                        (* 100 (fraction-differing whole cut))))
+          (pist:destroy-scene s))))))
+
+(test a-headless-frame-reaches-a-file
+  "The whole M2 graphics path, as `make smoke` runs it.
+
+RENDER-ENGINE-PNG builds its own offscreen target but *not* its own
+context — the caller owns that, because the caller is the one that knows
+whether it is a window or a test.  Calling it without one gets a
+framebuffer whose status is literally zero, which is the libGL trap's
+symptom wearing a different hat."
+  (with-gl-or-skip (c :width 320 :height 240)
+    (let ((path (pist:render-engine-png (test-png-path "m2-frame.png")
+                                        :width 320 :height 240)))
+      (is-true (probe-file path))
+      (multiple-value-bind (w h) (decode-png-header path)
+        (is (= 320 w))
+        (is (= 240 h))))))
+
+(test the-poster-draws
+  "The flat section on the front of the README (render/poster.lisp).
+
+It is documentation rather than simulation, but it is a GLSL program with
+twenty uniforms and it is regenerated by a Makefile target nobody runs
+often — so a shader that stopped compiling would be discovered by a
+reader of the README rather than by the suite."
+  (with-gl-or-skip (c :width 240 :height 320)
+    (pist:with-offscreen (o 240 320)
+      (pist:draw-poster o :theta 0.9d0)
+      (multiple-value-bind (mean spread distinct)
+          (frame-stats (pist:read-offscreen o))
+        (is-true (> mean 8.0) "poster is essentially black (mean ~,1f)" mean)
+        (is-true (> spread 120) "poster has almost no contrast" )
+        (is-true (> distinct 60) "only ~d distinct levels in the poster"
+                 distinct))
+      ;; and it tracks the crank like everything else (§2.1)
+      (let ((a (progn (pist:draw-poster o :theta 0.0d0)
+                      (copy-seq (pist:read-offscreen o))))
+            (b (progn (pist:draw-poster o :theta pi)
+                      (copy-seq (pist:read-offscreen o)))))
+        (is-true (> (fraction-differing a b) 0.02)
+                 "the poster does not move with the crank")))))

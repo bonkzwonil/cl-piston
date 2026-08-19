@@ -38,7 +38,14 @@
    #:engine-displacement-cc #:mean-piston-speed
    #:port #:make-port #:default-ports #:port-of
    #:port-name #:port-kind #:port-threshold #:port-height #:port-width
-   #:port-corner #:port-count #:port-cd #:port-full-area
+   #:port-corner #:port-count #:port-cd #:port-full-area #:port-azimuth
+   #:engine-piston-compression-height #:engine-piston-length
+   #:engine-barrel-radius #:engine-fin-radius #:engine-fin-count
+   #:engine-deck-height #:engine-head-height
+   #:engine-flywheel-radius #:engine-flywheel-width
+   #:engine-web-radius #:engine-web-width
+   #:engine-crankpin-radius #:engine-journal-radius
+   #:crown-tdc-height #:port-window-top #:skirt-bottom-height
    ;; engine/geom — §3.2 kinematics, §3.3 ports as areas
    #:pin-height #:piston-descent #:piston-descent-rate #:piston-descent-accel
    #:rod-angle #:piston-velocity #:piston-acceleration
@@ -71,8 +78,30 @@
    #:resolve-offscreen #:*msaa-samples*
    #:bind-offscreen #:read-offscreen #:capture-offscreen
    #:compile-shader #:link-program
-   ;; render/smoke — the M0 acceptance frame, deleted at M2
-   #:draw-smoke-frame #:render-smoke-png #:m0-smoke #:smoke-mechanism-mm
+   ;; render/mesh — §5.2, the engine as geometry
+   #:mesh #:mesh-vertices #:mesh-indices #:mesh-name
+   #:mesh-vertex-count #:mesh-triangle-count #:+mesh-vertex-floats+
+   #:mesh-volume #:mesh-bounds #:mesh-normals-are-unit-p
+   #:make-mesh-builder #:mb-vertex #:mb-tri #:mb-quad #:mb-finish
+   #:mb-lathe #:mb-box #:mb-cylinder-z #:mb-ported-tube
+   #:make-barrel-mesh #:make-head-mesh #:make-piston-mesh #:make-rod-mesh
+   #:make-crank-mesh #:make-flywheel-mesh #:make-crankcase-mesh
+   #:rod-web-gap
+   #:piston-matrix #:crank-matrix #:rod-matrix #:static-matrix
+   ;; render/camera — the orbit camera (§5.1)
+   #:camera #:make-camera #:frame-engine-camera #:camera-eye
+   #:camera-view-matrix #:camera-projection-matrix
+   #:camera-target #:camera-distance #:camera-azimuth #:camera-elevation
+   #:camera-fovy #:camera-near #:camera-far #:camera-width #:camera-height
+   #:camera-orbit! #:camera-dolly! #:camera-pan!
+   ;; render/shaders, render/scene — the frame (§5.1, §5.3)
+   #:*solid-vertex-glsl* #:*solid-fragment-glsl*
+   #:scene #:scene-part #:scene-parts #:scene-part-name
+   #:make-engine-scene #:destroy-scene #:upload-mesh #:draw-engine
+   #:render-engine-png #:*materials* #:render-gallery #:*gallery-directory* #:headless-frame
+   #:draw-poster #:render-poster
+   ;; live/window — the interactive view (§8), system cl-piston/live
+   #:run-live #:live-demo #:*live-speed* #:*live-paused* #:*live-section*
 
    ;; audio/wav — the PNG writer's twin (system cl-piston/audio)
    #:+sample-rate+ #:write-wav #:read-wav

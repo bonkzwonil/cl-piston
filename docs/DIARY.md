@@ -260,3 +260,131 @@ and nothing else in that repository was touched), but the lesson is cheap to
 record and expensive to relearn: **absolute paths, or `git -C`, when more than
 one checkout is in play.** A relative path is a bet that the directory has not
 moved since the last command, and that bet is invisible when it loses.
+
+---
+
+## M2 — the renderer and the window
+
+*2026-08-19*
+
+### One number found two different mesh bugs, and a picture would have found neither
+
+Generated geometry goes wrong in two ways: a surface fails to close, or a face
+is wound inward. Both happened while writing `render/mesh.lisp`, and neither is
+visible in a rendered frame — an inside-out solid lights perfectly plausibly
+until something cuts it, and a small hole in a barrel wall looks like a port.
+
+`mesh-volume` catches both with the divergence theorem: `V = ⅙·Σ (a × b)·c` is
+positive only if the surface closes **and** the winding is outward. The lathe
+came out at exactly `−170.298 cm³` where a hand estimate said `+170.2`, which
+is not an approximation failing, it is a sign — every face wound the wrong way.
+And when that was fixed the piston flipped negative on its own, because its
+profile had been written crown-downward while the corrected lathe wants the
+material kept on the left.
+
+Two things worth keeping from this. The estimate mattered as much as the test:
+knowing roughly what the barrel *should* weigh is what turned "the number is
+wrong" into "the number is exactly right and negative", which is a different
+bug with a different fix. And volume is the right invariant rather than edge
+counting, because these meshes duplicate vertices at every seam to get crisp
+mechanical edges — an edge-sharing test would report every deliberate crease as
+a crack.
+
+### The inlet window was drawn a window-height too low, and the timing was fine
+
+§3.3 derives port timing from a crown descent, and that arithmetic was right.
+But a crown port and a skirt port are uncovered from opposite ends: the crown
+uncovers the exhaust *downward* from the window's top edge, while the skirt
+uncovers the inlet *upward* from its bottom edge, because the skirt occupies
+everything above its own lower edge and the window talks to the crankcase
+through whatever is below it.
+
+`port-window-top` returned the bottom edge for the skirt case. The physics was
+unaffected — timing comes from the threshold, not from the drawing — so
+nothing failed. The picture would simply have shown the inlet in the wrong
+place, and the only way to notice would have been to compare it with the skirt
+that is supposed to be uncovering it.
+
+Which is now a test, and the identity it states is the interesting part: at the
+inlet's threshold descent, the skirt's lower edge and the window's bottom edge
+must be *the same height*, because they are the same edge of the same piece of
+metal approached from two directions. That is the sort of claim §2.1 is made
+of, and stating it is the only defence against a drawing that quietly disagrees
+with the model it was generated from.
+
+### The section cap that was planned is not the section cap that was built
+
+§5.3 specified a stencil pass to fill the cut face. What is there is back-face
+culling turned off and the fragment shader flipping the normal: once the front
+of a part is clipped away, what remains is the inside of its far wall, and
+shading *that* as cut material gets most of the way for a fraction of the
+machinery. On nested cylinders — which is what an engine is — the far wall is
+very nearly where a flat cap would be.
+
+The honest difference is written into §5.3 rather than left implied.
+
+What was **not** anticipated is a legibility problem that only exists once a
+section exists. In a cutaway, most of what you can see is cut. Shading cut
+metal the way cut metal actually looks — pale and bright — turned the entire
+frame into one white mass with the outside indistinguishable from the inside.
+Drawing it in a contrasting warm tone fixes it instantly, and it is not an
+invention: it is what hatching a section has meant on engineering drawings for
+two hundred years. The first version of that frame is the clearest argument in
+the project so far for building the renderer before the thermodynamics.
+
+### A test threshold set by intuition would have failed a working renderer
+
+"Two crank angles must produce two different pictures" needs a number: how
+much of the frame has to change. Twenty per cent felt right. The real answer
+for a 300×240 sectioned view is about **four** per cent, because most of the
+frame is background, barrel and crankcase — none of which move — and much of
+what does move is behind the cut.
+
+The test was written with the threshold at 20% and failed against a renderer
+that was working correctly. Measuring first, then setting the bound at 2%, is
+the difference between a test that guards the property and a test that guards
+somebody's guess about it.
+
+### The gallery is ten times bigger on disk than it needs to be
+
+`render/png.lisp` emits **stored** deflate blocks — a valid zlib stream that
+needs no compressor, which is exactly the right trade for a file the test
+suite writes and reads back, and which is why the PNG writer could exist
+before anything it would photograph.
+
+It is the wrong trade for a gallery. Six frames at 1000×750 came to 2.25 MB
+each, because that is what 1000×750×3 bytes weighs when nothing compresses it.
+Git's own zlib flattens them again in the object store, so the repository does
+not carry the full cost, but the working tree does and so does anyone cloning
+it.
+
+The fix is not in the writer. `make gallery` now renders *larger* than before —
+1600×1200, and the poster at 1140×1500 — and pipes the result through
+ImageMagick to JPEG at quality 90, keeping only the JPEGs. Seven images come to
+475 KB where six smaller PNGs came to 13.5 MB: a factor of twenty-eight, at
+higher resolution.
+
+Two details worth keeping. The binary is `convert`, not `magick` — this is
+ImageMagick 6, and the newer name is not merely an alias that happens to be
+missing, it is a different major version's entry point. And the conversion
+forces `-sampling-factor 1x1`: these are synthetic frames with hard edges
+between flat areas, and the usual 4:2:0 chroma subsampling puts coloured
+fringes on exactly the port outlines the pictures exist to show.
+
+A fixed-Huffman deflate in the PNG writer would still be worth having — perhaps
+a hundred lines, no dependency — but it is no longer urgent, and it is not M2's
+job. The test suite's own captures stay PNG, where losslessness is the point.
+
+### Who owns the GL context
+
+`render-engine-png` draws into an offscreen target but does **not** create a
+context: the caller owns that, because the caller is the one that knows
+whether it is a window, a test or a batch job. `render-gallery` is a top-level
+command with nobody to inherit from, so it makes its own.
+
+Getting that split wrong twice — once in the gallery, once in a test — produced
+the same symptom both times: `glCheckFramebufferStatus` returning literally
+zero. Which is the libGL trap of §5.8 wearing a different hat, and it is worth
+recognising on sight: **a GL call that answers zero where it should answer an
+enum is almost always "there is no current context", not "the thing you asked
+about is broken."**
