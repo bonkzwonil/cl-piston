@@ -1654,6 +1654,67 @@ decide the whole stack on which side of a fin each centre happened to fall.
 Supersampling every cell turns the annulus into alternating blocked and
 open bands, about half solid, which is what a fin stack is at this scale.
 
+*What it took to be visible at all.* The milestone was declared done while
+the plume was, at the resolution the live window actually runs, **not
+there**. Four faults, none of which announced itself:
+
+1. **The source was inside the metal.** The exhaust stub is voxelised solid
+   through, and the source disc was centred *on* the mouth plane — so half
+   of it lay inside that solid by construction and was discarded, and
+   whether the other half landed in an open cell was decided by where the
+   grid lines fell. A cell straddling the mouth comes out exactly half
+   metal under the 2× supersample, and the `>=` in the threshold sends the
+   tie to solid. The entire injection was thrown away at cells-x 48 and 72
+   and survived at 24, 40, 60, 84 and 96. Every test ran at 24 or 40. The
+   default is 72. The fix is a source lying wholly on the open-air side of
+   the mouth and two cells deep, so an open cell is reached whatever the
+   alignment.
+
+2. **The box was sealed.** §6.2 above says the domain edges are open, and
+   the pressure solve implemented that — but the divergence kernel returned
+   zero flux for a boundary face, which is a wall. The two disagreed, gas
+   could not leave, and it stacked against the far wall into a flat
+   vertical slab. It was also *unsolvable*: incompressible flow in a closed
+   box requires zero net flux through its surface, and a source inside one
+   makes it positive, so the pressure equation had no solution at all. The
+   sweeps converge better now than before, which is the tell that this was
+   a well-posedness bug and not a tuning one.
+
+3. **The boundary was painted across the grid.** Advection clamped a
+   backward trace that left the domain and read the boundary texel — which
+   says the edge cell is an infinite reservoir of itself. At small Courant
+   numbers only a rim of cells can reach the edge and the lie is invisible;
+   at the Courant numbers an exhaust jet produces, most of the grid traces
+   past the boundary, and the plume dissolved into a flat haze filling the
+   box. Peak density fell from 33 to 0.12 while the total went *up*.
+   Structure was not diffused away, it was overwritten. What lies outside
+   the box is still, clean, ambient air, and saying so is the fix.
+
+4. **The frame sampled the pulse away.** A revolution at 7000 rpm is 8.6 ms
+   and a frame is 16.7 ms, so reading the port once per frame lands
+   wherever it lands: about half the frames saw no exhaust at all, and the
+   ones that caught a blowdown held 200 m/s for the whole frame. Unbiased
+   in the mean, wrong in every frame — and the acceptance criterion above
+   asks for a pulse once per revolution, which no such sampler can deliver.
+   The flux is now accumulated over `RUN-ENGINE!`'s own substeps and handed
+   over as the frame's average, which pulses by itself when the frame is
+   short next to a revolution and smooths when it is not. At 1200 rpm 18 of
+   40 frames still come out quiet, which is the pulse surviving the fix.
+
+The common thread is worth stating plainly, because it is the same thread
+as the collocated grid above: **every one of these renders as a plausible
+picture.** A missing source looks like a clear day, a sealed box looks like
+a wall of smoke, an overwritten field looks like haze, and an aliased
+source looks like a jet. None of them was found by looking. All of them
+were found by printing numbers — peak density against resolution, residual
+against sweep count, frames-with-no-exhaust against rpm — which is what §2
+means by headless being the test path.
+
+The framing was the fifth. The camera is sized from the castings, and the
+plume domain runs three stub-lengths downstream, so even a working plume
+was mostly off the right-hand edge of the window. `FRAME-PLUME-CAMERA`
+frames the air as well when the plume is on.
+
 Heat shimmer over the fins, which §6.4 asks for as a screen-space
 refraction, is **not** done and is the one part of §6 still outstanding.
 

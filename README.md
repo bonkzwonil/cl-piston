@@ -313,6 +313,26 @@ shows that same charge going straight out of the port inside the cylinder;
 
 `p` turns it off, which is the easiest way to believe it.
 
+It was also, for a while, entirely invisible — and the way it failed is the
+most useful thing in this section. At the resolution the window actually
+runs, the smoke field was **exactly zero**: the source disc sat centred on
+the mouth of a stub that is voxelised solid through, so half of it was inside
+metal by construction, and whether the other half landed in an open cell was
+decided by where the grid lines fell. Every test ran at a resolution where
+they fell kindly. Three more followed it — a divergence kernel that treated
+the open domain edge as a wall while the pressure solve treated it as open
+(which makes the pressure equation unsolvable, not merely ugly), an advection
+clamp that painted the boundary cell across most of the grid, and a
+once-per-frame sample of a port that opens twice per frame at 7000 rpm, which
+left nineteen frames in forty with no exhaust in them at all.
+
+A missing source renders as a clear day; a sealed box as a wall of smoke; an
+overwritten field as haze; an aliased source as a jet. All four look like
+plumes. Not one was found by looking at the picture — they were found by
+printing peak density against resolution, residual against sweep count, and
+frames-with-no-exhaust against rpm. [The diary](docs/DIARY.md) has the
+measurements.
+
 Next: **M7**, forces and instruments — the arrows, the p–V diagram, the
 pressure and torque traces, and the port-timing wheel.
 

@@ -1012,17 +1012,36 @@ with the Laplacian the Jacobi sweeps solve.  It converged beautifully to
 the answer to the wrong question, and the plume still looked like a
 plume."
   (with-gl-or-skip (c :width 64 :height 64)
-    (with-plume (f)
-      (%inject-jet f)
-      (pist:fluid-max-divergence f)
-      (let ((before (%rms (pist:fluid-read f :divergence))))
-        (pist:fluid-project f (/ 1.0d0 120))
-        (pist:fluid-max-divergence f)
-        (let ((after (%rms (pist:fluid-read f :divergence))))
-          (is (> before 1.0) "the injection did not make any divergence (~,3f)" before)
-          (is (< after (/ before 50))
-              "projection only cut rms divergence from ~,3f to ~,3f — ~
-               under 50x means the operators do not agree" before after))))))
+    (flet ((reduction (iterations)
+             (with-plume (f)
+               (%inject-jet f)
+               (pist:fluid-max-divergence f)
+               (let ((before (%rms (pist:fluid-read f :divergence))))
+                 (pist:fluid-project f (/ 1.0d0 120) :iterations iterations)
+                 (pist:fluid-max-divergence f)
+                 (let ((after (%rms (pist:fluid-read f :divergence))))
+                   (is (> before 1.0)
+                       "the injection did not make any divergence (~,3f)" before)
+                   (values (/ before (max 1d-9 after)) before after))))))
+      ;; Given enough sweeps to actually converge, the residual has to
+      ;; collapse.  This is the assertion that catches inconsistent
+      ;; operators: those converge to the answer to a different question,
+      ;; so their reduction stalls near 1x no matter how long they run.
+      (multiple-value-bind (factor before after) (reduction 120)
+        (is (> factor 100)
+            "120 sweeps cut rms divergence from ~,3f to ~,3f — only ~,1fx, ~
+             and a converging projection cuts it by orders of magnitude"
+            before after factor))
+      ;; And what the *shipped* sweep count buys, which is a different
+      ;; and weaker claim.  Jacobi is a local smoother: the sweeps needed
+      ;; grow with the grid, so 40 gives 87x at cells-x 48, 53x at 72 and
+      ;; 38x at 96 — a threshold pinned tight against one resolution is a
+      ;; threshold that fails the day the source changes shape, which is
+      ;; exactly how this one first went red.
+      (multiple-value-bind (factor before after) (reduction 40)
+        (is (> factor 25)
+            "the shipped ~d sweeps cut rms divergence from ~,3f to ~,3f, ~
+             only ~,1fx" pist:*fluid-jacobi-iterations* before after factor)))))
 
 (test more-sweeps-remove-more-divergence
   "The signature that separates a converging solver from a broken one.
@@ -1310,6 +1329,102 @@ screen it is a barrel that glows faintly from within."
         (is (< worst (* 0.02 outside))
             "a solid cell holds ~,4f of smoke against ~,4f outside"
             worst outside)))))
+
+(test accumulating-the-exhaust-recovers-the-pulse-a-frame-samples-away
+  "§6.3's coupling, sampled at the rate frames actually happen.
+
+A revolution at 7000 rpm is 8.6 ms and a frame at 60 Hz is 16.7 ms, so a
+frame spans about two power strokes.  Reading EXHAUST-JET once per frame
+therefore lands wherever it lands: the port is shut for most of the
+cycle, so about half the frames see no exhaust whatsoever, and the ones
+that catch the blowdown see 200 m/s and hold it for the whole frame.  The
+mean over many frames is right — it is an unbiased sample — and every
+individual frame is wrong, which is the only thing the picture is made
+of.
+
+Accumulating over RUN-ENGINE!'s substeps has to fix that *without*
+flattening the pulse, and the two claims are checked separately, because
+an accumulator that simply returned the long-run average would pass the
+first and quietly destroy §6.3."
+  (let* ((e pist:*engine*) (fps 60) (dt (/ 1.0d0 fps)) (th 0.25d0))
+    (flet ((frames (rpm)
+             (let ((sa (pist:make-state :engine e :rpm rpm))
+                   (sb (pist:make-state :engine e :rpm rpm))
+                   (flux (pist:make-exhaust-flux))
+                   (a '()) (b '()))
+               (dotimes (i 40)
+                 (pist:run-engine! e sa dt :controls (list :throttle th))
+                 (push (pist:exhaust-jet e sa :throttle th) a)
+                 (pist:exhaust-flux-reset flux)
+                 (pist:run-engine!
+                  e sb dt :controls (list :throttle th)
+                  :on-step (lambda (st sdt)
+                             (pist:exhaust-flux-accumulate flux e st sdt
+                                                           :throttle th)))
+                 (push (/ (pist:exhaust-flux-impulse flux)
+                          (max 1d-12 (pist:exhaust-flux-seconds flux)))
+                       b))
+               (values (coerce (nreverse a) 'vector)
+                       (coerce (nreverse b) 'vector))))
+           (silent (v) (count-if (lambda (x) (< x 0.5d0)) v))
+           (mean (v) (/ (reduce #'+ v) (length v))))
+      ;; Two revolutions to a frame: the aliasing is total, and the
+      ;; accumulator has to see exhaust in every single frame, because
+      ;; every single frame contains two exhaust pulses.
+      (multiple-value-bind (a b) (frames 7000)
+        (is (> (silent a) 8)
+            "the point sample missed only ~d of 40 frames — this test is ~
+             not measuring what it thinks it is" (silent a))
+        (is (zerop (silent b))
+            "~d of 40 frames at 7000 rpm came out with no exhaust, and ~
+             every one of them contains two exhaust pulses" (silent b))
+        ;; Unbiased in the mean is exactly what makes the aliasing hard
+        ;; to notice, so it is worth pinning down that this is the thing
+        ;; being fixed and not the average.
+        (is (< (abs (- (mean a) (mean b))) (* 0.25 (mean b)))
+            "the two means disagree (~,2f vs ~,2f), so something other ~
+             than aliasing changed" (mean a) (mean b))
+        (is (< (reduce #'max b) (* 0.4 (reduce #'max a)))
+            "the accumulated peak ~,1f is no lower than the sampled ~,1f"
+            (reduce #'max b) (reduce #'max a)))
+      ;; A third of a revolution to a frame: now the port really is shut
+      ;; for most frames, and the accumulator must say so.  This is the
+      ;; half that stops the fix from being a low-pass filter.
+      (multiple-value-bind (a b) (frames 1200)
+        (declare (ignore a))
+        (is (> (silent b) 8)
+            "at 1200 rpm only ~d of 40 frames were quiet — the pulse has ~
+             been averaged away, which is §6.3 gone" (silent b))))))
+
+(test the-source-reaches-the-air-at-every-resolution
+  "The one test that would have caught the worst bug in §6.
+
+The source is a disc at the stub mouth, and the stub is voxelised solid
+through.  Written as a disc *centred* on the mouth plane, half of it lies
+inside that solid by construction and is discarded, and whether the other
+half lands in an open cell or a solid one is decided by nothing more than
+where the grid lines happen to fall: the cells straddling the mouth come
+out exactly half metal under the 2x supersample, and the >= in
+*OBSTACLE-THRESHOLD* sends the tie to solid.  So the entire injection was
+thrown away at cells-x 48 and 72 and survived at 24, 40, 60, 84 and 96 —
+and the resolution the live window actually runs at is 72.
+
+Every other plume test ran at 24 or 40, which is how a solver with no
+source at all passed all of them.  Nothing was faint or subtly wrong;
+the field was zero, and a zero field renders as a clear day.
+
+So: sweep the resolutions, with the castings in place, and require smoke."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (dolist (n '(48 60 72 84 96))
+      (with-plume (f :cells-x n)
+        (pist:fluid-voxelise-engine f)
+        (%run-plume f :steps 30)
+        (let ((d (pist:fluid-read f :density))
+              (peak 0.0))
+          (dotimes (i (length d)) (setf peak (max peak (aref d i))))
+          (is (> peak 0.1)
+              "cells-x ~d: the exhaust ran but the air holds ~,5f of smoke"
+              n peak))))))
 
 (test the-plume-is-drawn
   "The raymarch reaches the frame.  Checked by drawing the same scene

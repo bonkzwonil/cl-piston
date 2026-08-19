@@ -109,6 +109,26 @@ layout(binding = 1) uniform sampler3D u_src;
 layout(binding = 0, @FORMAT@) uniform writeonly image3D dst;
 uniform float u_dissipate;
 uniform int u_staggered;     // 1 = SRC is a velocity field
+uniform vec4 u_inflow;       // what lies outside the box: see below
+
+// Did the backward trace leave the domain?  If it did, the parcel
+// arriving in this cell came from outside the box, and what is outside
+// the box is still, clean, ambient air.
+//
+// Clamping the trace instead -- reading the boundary texel, which is
+// what this kernel did first -- says something quite different: that
+// whatever happens to sit on the edge is an infinite reservoir of
+// itself.  At small Courant numbers only a rim of cells can reach the
+// edge and the lie is invisible.  At large ones most of the grid traces
+// past the boundary, every one of those cells reads the same handful of
+// edge texels, and the plume dissolves into a flat haze filling the
+// whole box -- which is what it did: peak density fell from 33 to 0.12
+// while the total went *up*.  Structure was not destroyed by diffusion,
+// it was overwritten by the boundary.
+bool left_domain(vec3 back) {
+    return any(lessThan(back, vec3(-0.5))) ||
+           any(greaterThan(back, vec3(u_size) - 0.5));
+}
 
 void main() {
     ivec3 p = ivec3(gl_GlobalInvocationID);
@@ -123,7 +143,7 @@ void main() {
             vec3 at = face_of(p, c);
             vec3 v = sample_vel(u_vel, at);
             vec3 back = at - u_dt * v / u_h;
-            back = clamp(back, vec3(-0.5), vec3(u_size) - 0.5);
+            if (left_domain(back)) { out_v[c] = u_inflow[c]; continue; }
             // and read back the same component, from its own lattice
             vec3 idx = back; idx[c] += 0.5;
             out_v[c] = texture(u_src, uvw(idx))[c];
@@ -134,7 +154,8 @@ void main() {
         // interpolated to the centre from the six faces around it.
         vec3 cell = vec3(p);
         vec3 v = sample_vel(u_vel, cell);
-        vec3 back = clamp(cell - u_dt * v / u_h, vec3(0.0), vec3(u_size) - 1.0);
+        vec3 back = cell - u_dt * v / u_h;
+        if (left_domain(back)) { imageStore(dst, p, u_inflow); return; }
         imageStore(dst, p, texture(u_src, uvw(back)) * u_dissipate);
     }
 }
@@ -147,11 +168,25 @@ layout(binding = 2) uniform sampler3D u_fwd;      // advected forward
 layout(binding = 3) uniform sampler3D u_back;     // and back again
 layout(binding = 0, @FORMAT@) uniform writeonly image3D dst;
 uniform float u_dissipate;
+uniform vec4 u_inflow;
 
 void main() {
     ivec3 p = ivec3(gl_GlobalInvocationID);
     if (outside(p)) return;
     if (is_solid(p)) { imageStore(dst, p, vec4(0.0)); return; }
+
+    // Same rule as ADVECT: a trace that leaves the box brings ambient
+    // air in with it, and correcting a value that came from outside
+    // against neighbours that did not is meaningless anyway.
+    {
+        vec3 v0 = sample_vel(u_vel, vec3(p));
+        vec3 b0 = vec3(p) - u_dt * v0 / u_h;
+        if (any(lessThan(b0, vec3(-0.5))) ||
+            any(greaterThan(b0, vec3(u_size) - 0.5))) {
+            imageStore(dst, p, u_inflow);
+            return;
+        }
+    }
 
     vec4 phi_n   = texture(u_src,  uvw(vec3(p)));
     vec4 phi_fwd = texture(u_fwd,  uvw(vec3(p)));
@@ -285,13 +320,35 @@ void main() {
 layout(binding = 0, r16f) uniform writeonly image3D dst;
 
 // Component C of the face at index Q.  A face against a casting carries
-// no flow, and a face outside the domain carries whatever the cell next
-// to it does, which is an open edge rather than a wall.
+// no flow, and a face on the edge of the domain is an *outlet*.
+//
+// The outlet is the part that was wrong.  A boundary face has no storage
+// of its own -- PROJECT only writes faces whose index is inside the grid
+// -- and returning 0.0 for it, which is what this kernel did first,
+// makes the edge a sealed lid.  Meanwhile the Jacobi and project kernels
+// below take the pressure outside the domain to be zero, which is the
+// boundary condition for an *open* edge.  The two disagree, and the
+// disagreement is not subtle: with the lid on, gas is pumped into a
+// closed box and cannot leave, so it stacks against the far wall into a
+// flat vertical slab that reads, correctly, as a pane of glass.
+//
+// It is also unsolvable rather than merely ugly.  Incompressible flow in
+// a sealed box requires the net flux through its surface to be zero, and
+// a source inside one makes it positive; the Poisson equation for the
+// pressure then has no solution at all, and the sweeps grind towards a
+// residual they can never reach.  Opening the edge is what makes the
+// problem well posed, which is why the projection converges better after
+// this than before it.
+//
+// Zero-gradient: the outlet carries whatever the last face inside does.
 float face(ivec3 q, int c, ivec3 owner) {
     if (is_solid(owner)) return 0.0;
     ivec3 other = q; other[c] -= 1;
     if (!outside(other) && is_solid(other)) return 0.0;
-    if (outside(q)) return 0.0;
+    if (outside(q)) {
+        ivec3 last = clamp(q, ivec3(0), u_size - ivec3(1));
+        return texture(u_vel, uvw(vec3(last)))[c];
+    }
     return texture(u_vel, uvw(vec3(q)))[c];
 }
 
@@ -391,15 +448,32 @@ uniform float u_speed;       // jet speed, m/s
 uniform float u_dens_rate;   // density added per second
 uniform float u_temp_gas;    // gas temperature, K
 
-// A disc one cell deep at the mouth, not a sphere: the gas is entering
-// through an opening, and a spherical source would push as much back
-// into the stub as out of it.
+// A disc at the mouth, not a sphere: the gas is entering through an
+// opening, and a spherical source would push as much back into the stub
+// as out of it.
+//
+// Entirely on the open-air side of the mouth, and two cells deep.  A
+// disc straddling the mouth plane -- the obvious way to write this, and
+// how it was written first -- puts half its volume inside the stub,
+// which is voxelised solid through; IS_SOLID then discards that half,
+// and whether the *other* half lands in an open cell or a solid one is
+// decided by where the grid lines happen to fall.  Cells that straddle
+// the mouth come out exactly half metal under a 2x supersample, and the
+// >= in the threshold sends the tie to solid, so the entire source was
+// discarded at cells-x 48 and 72 and survived at 60, 84 and 96.  Not a
+// faint plume at those resolutions: no plume, and no complaint.
+//
+// Downstream-only removes the half that was never usable, and two cells
+// of depth clear the one ambiguous layer, so an open cell is reached
+// whatever the alignment.
 float mouth_weight(vec3 world) {
     vec3 rel = world - u_mouth;
     float along = dot(rel, u_axis);
     float across = length(rel - along * u_axis);
-    if (across >= u_radius || abs(along) >= u_h) return 0.0;
-    return 1.0 - smoothstep(u_radius * 0.6, u_radius, across);
+    float depth = 2.0 * u_h;
+    if (across >= u_radius || along < 0.0 || along >= depth) return 0.0;
+    return (1.0 - smoothstep(u_radius * 0.6, u_radius, across))
+         * (1.0 - smoothstep(0.5 * depth, depth, along));
 }
 
 void main() {
@@ -557,7 +631,15 @@ void main() {
     for (int i = 0; i < u_steps; ++i) {
         vec3 p = u_eye + dir * (t0 + (float(i) + 0.5) * dt);
         vec3 uvw = (p - u_lo) / span;
-        float d = texture(u_dens, uvw).r;
+        // Dissolve into the walls of the box.  The domain is finite and
+        // the plume runs out of it, so without this the smoke ends at a
+        // flat plane in mid-air -- a straight vertical edge downstream,
+        // which is the one shape no plume has.  Fading the last few per
+        // cent of the box does not make the boundary physical; it makes
+        // it stop advertising itself.
+        vec3 edge = min(uvw, 1.0 - uvw);
+        float fade = smoothstep(0.0, 0.06, min(min(edge.x, edge.y), edge.z));
+        float d = texture(u_dens, uvw).r * fade;
         if (d > 1e-4) {
             float a = 1.0 - exp(-d * u_density * dt);
             // Hot gas is brighter, because it is: an exhaust plume is
