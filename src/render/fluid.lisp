@@ -520,3 +520,90 @@ asserting on."
   (let ((a (fluid-read f :divergence)) (m 0.0))
     (dotimes (i (length a) m)
       (setf m (max m (abs (aref a i)))))))
+
+;;; --------------------------------------------------------------------
+;;; §6.3 — the coupling, which is where the honesty is
+;;; --------------------------------------------------------------------
+;;;
+;;; The source at the pipe outlet is **not** a constant emitter, and that
+;;; is the entire point of the section.  Every quantity injected comes
+;;; from the engine model on this step:
+;;;
+;;;   mass flux      the exhaust port mass flow of §3.7
+;;;   jet velocity   that flow through the outlet area
+;;;   temperature    the cylinder gas temperature as it leaves
+;;;   smoke density  the unburned fraction going with it — short-circuited
+;;;                  fresh charge (§3.8) plus the oil in the fuel
+;;;
+;;; Four things fall out of that for free, and they are the four things
+;;; that make the plume worth simulating at all.  It **pulses**, once per
+;;; revolution, because the port opens once per revolution — nothing in
+;;; this file says "make puffs".  It **smokes when the engine is running
+;;; badly**, because the opacity is the unburned fraction and the blue
+;;; haze of a two-stroke *is* the short-circuit loss seen from outside.
+;;; It **rises harder when it is hotter**, because buoyancy reads the gas
+;;; temperature and that is a model output.  And it fills the screen,
+;;; because a 50 cc engine at full throttle really does move that much gas.
+
+(defparameter *plume-oil-fraction* 0.02d0
+  "Oil in the petroil mix, as a fraction of the charge.  A two-stroke
+burns its lubricant, so even perfectly scavenged it leaves a haze — this
+is the floor under the smoke that no amount of tuning removes.")
+
+(defparameter *plume-smoke-gain* 900.0d0
+  "Density units per kilogram of unburned charge leaving the port.  The
+one number here that is a *look* rather than a measurement, and it is
+isolated in one place for exactly that reason: everything else in this
+function is the engine's own output.")
+
+(defun exhaust-mouth (e)
+  "Centre of the stub outlet, metres — where the gas enters the air."
+  (v3 (+ (* 0.92d0 (engine-barrel-radius e))
+         (engine-exhaust-stub-length e))
+      (exhaust-stub-centre e)
+      0.0d0))
+
+(defun exhaust-jet (e s &key (throttle 0.25d0))
+  "What is leaving the exhaust port right now, as
+(values speed temperature smoke-rate mass-flow).
+
+SPEED is the bulk velocity through the stub bore, which is the flow
+divided by the gas density and the area — so it is high and brief during
+blowdown and low between pulses, without anything having to say so."
+  (declare (type engine e) (type engine-state s))
+  (let* ((flows (state-port-flows e s :throttle throttle))
+         (mdot (max 0.0d0 (port-flows-exhaust-out flows)))
+         (tg (max 200.0d0 (state-cyl-temp s)))
+         (area (* pi (expt (* 0.5d0 (engine-exhaust-stub-bore e)) 2)))
+         ;; Density of what is actually in the pipe: the gas leaves at
+         ;; roughly the plenum pressure and at the cylinder's temperature,
+         ;; which is why a hot pulse is a fast one for the same mass.
+         (rho (/ (engine-exhaust-pressure e) (* +r-burned+ tg)))
+         (speed (if (plusp mdot) (/ mdot (* rho area)) 0.0d0))
+         ;; The unburned share of what is going out.  BURNED-FRACTION is
+         ;; the cylinder's composition, so this is the short-circuited
+         ;; charge of §3.8 measured where it leaves rather than modelled
+         ;; separately — the same mass §5.4 draws crossing the cylinder.
+         (fresh (- 1.0d0 (burned-fraction (state-cyl-fresh s)
+                                          (state-cyl-burned s))))
+         (smoke (* *plume-smoke-gain* mdot
+                   (+ fresh *plume-oil-fraction*))))
+    (values speed tg smoke mdot)))
+
+(defun fluid-inject-exhaust (f e s dt &key (throttle 0.25d0))
+  "Put this step's exhaust into the air.  Returns the jet speed, m/s."
+  (declare (type fluid f) (type engine e) (type engine-state s))
+  (multiple-value-bind (speed tg smoke) (exhaust-jet e s :throttle throttle)
+    (fluid-inject f dt
+                  :mouth (exhaust-mouth e)
+                  :axis (v3 1 0 0)
+                  :radius (* 0.5d0 (engine-exhaust-stub-bore e))
+                  ;; Clamped, and the clamp is a numerical guard rather
+                  ;; than a physical claim: during blowdown the orifice
+                  ;; equation can hand back a bulk velocity above the
+                  ;; speed of sound for one step, and a semi-Lagrangian
+                  ;; trace that long simply leaves the domain.
+                  :speed (min speed 340.0d0)
+                  :density-rate smoke
+                  :temperature tg)
+    speed))

@@ -162,11 +162,16 @@
    #:setup-gas #:upload-charge #:draw-gas
    #:render-engine-png #:*materials* #:render-gallery #:*gallery-directory* #:headless-frame
    #:draw-poster #:render-poster
+   ;; render/obstacle — §6.2, the engine as a boundary for the air
+   #:engine-solid-p #:engine-solid-fraction #:fluid-voxelise-engine
+   #:*obstacle-threshold* #:*obstacle-samples*
    ;; render/fluid — §6's exhaust plume
    #:fluid #:make-fluid #:destroy-fluid #:fluid-step #:fluid-project
    #:fluid-inject #:fluid-reset #:fluid-read #:fluid-cell-index
    #:fluid-max-divergence #:fluid-domain #:fluid-grid-for
    #:fluid-nx #:fluid-ny #:fluid-nz #:fluid-h #:fluid-origin
+   #:fluid-inject-exhaust #:exhaust-jet #:exhaust-mouth
+   #:*plume-oil-fraction* #:*plume-smoke-gain*
    #:fluid-clear-solid #:*fluid-cells-x* #:*fluid-ambient-temperature*
    #:*fluid-jacobi-iterations* #:*fluid-buoyancy* #:*fluid-confinement*
    ;; render/ao — screen-space ambient occlusion (§5.9)

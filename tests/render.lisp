@@ -1084,3 +1084,194 @@ that can move it is the temperature difference."
           (is (> y-hot y-cold)
               "hot gas (~,2f) did not end up above cold gas (~,2f)"
               y-hot y-cold))))))
+
+;;; --- §6.2, the engine as a boundary ---------------------------------
+
+(test the-engine-blocks-the-air
+  "§6.2.  The plume does not float through the cylinder, and the way that
+is arranged is the castings being no-slip obstacles in the grid.  A field
+that came out empty would leave the plume sailing through the engine; one
+that came out full would make the domain a brick.  Both look like a
+solver bug and neither is."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (with-plume (f :cells-x 40)
+      (let* ((n (* (pist:fluid-nx f) (pist:fluid-ny f) (pist:fluid-nz f)))
+             (solid (pist:fluid-voxelise-engine f))
+             (s (pist:fluid-read f :solid))
+             (h (pist:fluid-h f))
+             (o (pist:fluid-origin f)))
+        (flet ((at (wx wy wz)
+                 (aref s (pist:fluid-cell-index
+                          f (floor (- wx (pist:v3x o)) h)
+                          (floor (- wy (pist:v3y o)) h)
+                          (floor (- wz (pist:v3z o)) h)))))
+          (is (< 0.005 (/ solid (float n)) 0.25)
+              "~,1f% of the domain came out solid" (* 100.0 (/ solid n)))
+          ;; on the barrel axis, half way up the finned section
+          (is (= 1.0 (at 0.0d0 0.08d0 0.0d0)) "the barrel is not solid")
+          (is (= 1.0 (at 0.0d0 0.0d0 0.0d0)) "the crankcase is not solid")
+          ;; well past the stub mouth, where the plume has to be able to go
+          (is (= 0.0 (at 0.20d0 0.09d0 0.0d0))
+              "the air past the exhaust mouth is blocked")
+          (is (= 0.0 (at 0.0d0 0.30d0 0.0d0))
+              "the air above the engine is blocked"))))))
+
+(test the-fins-are-in-the-grid-as-fins
+  "The acceptance criterion is that the plume wraps the cooling fins.
+That needs the fin annulus to be *neither* empty nor solid: eight fins
+2.2 mm thick at 7.9 mm pitch are 28% metal, and supersampling each cell
+turns that into alternating blocked and open bands the flow can catch
+on.  Point-sampling the centre would decide the whole stack on which
+side of a fin each centre happened to land."
+  (let* ((e pist:*engine*)
+         (h 0.0036d0)                     ; the live grid's cell
+         (r (* 0.5d0 (+ (pist:engine-barrel-radius e)
+                        (pist:engine-fin-radius e))))
+         (deck (pist:engine-deck-height e))
+         (top (pist:crown-tdc-height e))
+         (n 0) (solid 0))
+    ;; a vertical line through the middle of the fin annulus
+    (loop for y from (+ deck 0.008d0) below (- top 0.006d0) by h
+          do (incf n)
+             (when (>= (pist:engine-solid-fraction e (- r (/ h 2)) y (- (/ h 2)) h)
+                       0.5d0)
+               (incf solid)))
+    (is (> n 8) "not enough samples up the barrel (~d)" n)
+    (is (< 0.15 (/ solid (float n)) 0.85)
+        "the fin annulus came out ~,0f% solid — it has to be neither ~
+         a smooth cylinder nor open air" (* 100.0 (/ solid n)))))
+
+;;; --- §6.3, the coupling ---------------------------------------------
+
+(defun %exhaust-trace (&key (rpm 3000) (throttle 0.5d0) (samples 96)
+                            (revolutions 2))
+  "Sample the exhaust jet over whole revolutions.  Returns a list of
+(theta speed temperature smoke)."
+  (let* ((e pist:*engine*)
+         (s (pist:make-state :engine e :rpm rpm)))
+    (dotimes (i 40)
+      (pist:run-engine! e s (/ 1.0d0 200) :controls (list :throttle throttle)))
+    ;; Stepped by a fixed crank *angle*, not a fixed time.  The engine
+    ;; speeds up and slows down within the cycle — that is §3.9's whole
+    ;; point — so a fixed time step walks the samples off the angles they
+    ;; are supposed to land on, and two revolutions sampled that way do
+    ;; not line up with each other even when the engine is perfectly
+    ;; periodic.
+    (let ((dtheta (/ (* revolutions 2 pi) samples)))
+      (loop repeat samples
+            do (pist:run-engine! e s (/ dtheta (pist:engine-state-omega s))
+                                 :controls (list :throttle throttle))
+            collect (multiple-value-bind (speed tg smoke)
+                        (pist:exhaust-jet e s :throttle throttle)
+                      (list (mod (pist:engine-state-theta s) (* 2 pi))
+                            speed tg smoke))))))
+
+(test the-plume-source-pulses-once-per-revolution
+  "§6.3's first consequence, and the one nothing in the code arranges.
+The exhaust port opens once per revolution because the piston uncovers it
+once per revolution, so the source switches on and off once per
+revolution.  There is no puff generator anywhere in §6.
+
+Counting *every* interval of outflow gives more than one per turn, and
+that is not a defect: after the blowdown and the scavenge there is a
+second, much weaker flow as the rising piston pushes the last of the
+residual out before the port closes.  It is real, it is small, and it is
+not what anybody means by a puff.  So the test counts the pulses that
+would be *visible* — runs reaching a quarter of the revolution's peak —
+and separately checks the thing that makes it a pulse train at all: that
+the whole signal repeats, turn for turn."
+  (let* ((samples 96)
+         (trace (%exhaust-trace :revolutions 2 :samples samples))
+         (peak (reduce #'max (mapcar #'second trace)))
+         (threshold (* 0.25 peak))
+         (major 0) (in nil) (loud nil))
+    (is (> peak 20.0d0) "the exhaust barely opened (peak ~,1f m/s)" peak)
+    ;; walk the runs of outflow, counting the ones that get loud
+    (dolist (row trace)
+      (let ((open (> (second row) 0.5d0)))
+        (cond ((and open (not in)) (setf in t loud (> (second row) threshold)))
+              ((and open in) (when (> (second row) threshold) (setf loud t)))
+              ((and (not open) in)
+               (when loud (incf major))
+               (setf in nil loud nil)))))
+    (when (and in loud) (incf major))
+    (is (= 2 major)
+        "~d visible pulses in two revolutions (peak ~,1f m/s)" major peak)
+    ;; and the signal is periodic in one revolution
+    (let* ((half (floor samples 2))
+           (worst 0.0d0))
+      (dotimes (i half)
+        (let ((a (second (nth i trace)))
+              (b (second (nth (+ i half) trace))))
+          (setf worst (max worst (/ (abs (- a b)) (max 1.0d0 peak))))))
+      (is (< worst 0.15)
+          "the two revolutions differ by up to ~,0f% of peak — the source ~
+           is not periodic in one turn" (* 100 worst)))))
+
+(test the-blowdown-is-hot-and-clean-and-the-scavenge-is-smoky
+  "§6.3's second consequence: the blue haze of a two-stroke *is* the
+short-circuit loss, made visible outside the engine.
+
+The order within one pulse is the evidence.  What leaves first is burned
+products under pressure — fast, very hot, and barely smoky.  What leaves
+later is the fresh charge that crossed the cylinder without being
+trapped — slower, much cooler, and carrying nearly all of the smoke.
+Neither is arranged; both fall out of the cylinder's composition at the
+moment the gas goes past the port."
+  (let* ((trace (remove-if (lambda (r) (< (second r) 0.5d0))
+                           (%exhaust-trace :revolutions 1 :samples 64)))
+         (peak (first (sort (copy-list trace) #'> :key #'second))))
+    (is-true peak "the exhaust never opened")
+    (when peak
+      (let* ((hottest (first (sort (copy-list trace) #'> :key #'third)))
+             (smokiest (first (sort (copy-list trace) #'> :key #'fourth))))
+        ;; the fastest gas is among the hottest, and it is not the smokiest
+        (is (> (third peak) 1000.0d0)
+            "the blowdown pulse left at only ~,0f K" (third peak))
+        (is (< (fourth peak) (* 0.5 (fourth smokiest)))
+            "the fastest gas (smoke ~,2f) was as smoky as the smokiest ~
+             (~,2f) — blowdown should be burned products"
+            (fourth peak) (fourth smokiest))
+        (is (< (third smokiest) (third hottest))
+            "the smokiest gas (~,0f K) was not cooler than the hottest ~
+             (~,0f K)" (third smokiest) (third hottest))))))
+
+(test smoke-is-the-unburned-fraction-plus-the-oil
+  "The one place a number in §6 is a *look* rather than a measurement is
+the gain, and it is isolated so that the shape around it can be checked.
+With nothing unburned leaving, the smoke is the oil in the fuel and
+nothing else — which is why a perfectly scavenged two-stroke still
+hazes."
+  (let* ((e pist:*engine*)
+         (s (pist:make-state :engine e :rpm 3000)))
+    (dotimes (i 60) (pist:run-engine! e s (/ 1.0d0 200)
+                                      :controls (list :throttle 0.5d0)))
+    ;; Step until the port is actually flowing.  Sampling at whatever
+    ;; instant the settling loop happened to stop leaves the exhaust shut
+    ;; about two thirds of the time, and a test that asserts nothing
+    ;; passes just as green as one that does.
+    (let ((found nil))
+      (dotimes (i 400)
+        (pist:run-engine! e s (/ 1.0d0 4000) :controls (list :throttle 0.5d0))
+        (when (plusp (nth-value 3 (pist:exhaust-jet e s :throttle 0.5d0)))
+          (setf found t)
+          (return)))
+      (is-true found "the exhaust never opened in a whole cycle")
+      (when found
+        ;; drive the cylinder composition to fully burned: nothing
+        ;; unburned is leaving, so all that is left is the oil
+        (setf (pist:state-cyl-fresh s) 0.0d0)
+        (multiple-value-bind (speed tg smoke mdot)
+            (pist:exhaust-jet e s :throttle 0.5d0)
+          (declare (ignore speed tg))
+          (is (plusp mdot) "no flow to measure")
+          (let ((expected (* pist:*plume-smoke-gain* mdot
+                             pist:*plume-oil-fraction*)))
+            (is (< (abs (- smoke expected)) (* 1.0d-9 (max 1.0d0 expected)))
+                "fully burned exhaust smoked ~,6f, the oil floor is ~,6f"
+                smoke expected)
+            ;; and with fresh charge going out it must be strictly smokier
+            (setf (pist:state-cyl-fresh s) (* 2.0d0 (pist:state-cyl-burned s)))
+            (is (> (nth-value 2 (pist:exhaust-jet e s :throttle 0.5d0))
+                   (* 5.0d0 expected))
+                "short-circuited fresh charge did not raise the smoke")))))))
