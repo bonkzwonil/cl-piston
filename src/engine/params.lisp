@@ -27,6 +27,17 @@
 
 (in-package #:cl-piston)
 
+;;; Compiled for speed.  This file is the simulation's inner loop and the
+;;; profile said so plainly: without this declaim a quarter of the runtime
+;;; went to SB-KERNEL:TWO-ARG-* and friends — generic arithmetic, boxing
+;;; every double-float intermediate, because SBCL will not specialise
+;;; arithmetic it has not been asked to.
+;;;
+;;; Safety stays at 1.  This is a physics model and a type error here is a
+;;; result nobody should trust; the cost of keeping the checks is small
+;;; next to the cost of not having them.
+(declaim (optimize (speed 3) (safety 1) (debug 1)))
+
 ;;; --------------------------------------------------------------------
 ;;; Ports
 ;;; --------------------------------------------------------------------
@@ -66,10 +77,30 @@
   ;; physics reads this; the mesh builder of §5.2 does, and it belongs
   ;; here rather than there because it is a fact about the engine.
   (azimuth 0.0d0 :type f64)
-  ;; Discharge coefficient.  Unused at M1 and carried anyway, because it
-  ;; belongs to the port rather than to the flow solver that will read it
-  ;; at M3 (§3.7).
-  (cd 0.75d0 :type f64))
+  ;; Discharge coefficient.  Belongs to the port rather than to the flow
+  ;; solver that reads it (§3.7).
+  (cd 0.75d0 :type f64)
+  ;; --- memoised timing.  A port's opening and closing angles are fixed
+  ;; properties of the engine, but deriving them means inverting §3.2's
+  ;; crank-slider, which is a bisection.  Recomputing that per step cost
+  ;; **forty per cent of the simulation's entire runtime** before it was
+  ;; noticed: PORT-TIMING is called from the event handler every step and
+  ;; each call ran eighty bisection iterations, each evaluating a sine, a
+  ;; cosine and a square root, to arrive at the same answer as last time.
+  (timed nil)
+  (open-angle 0.0d0 :type f64)
+  (close-angle 0.0d0 :type f64)
+  (duration 0.0d0 :type f64)
+  ;; --- open area, tabulated over one revolution.
+  ;;
+  ;; §3.3 said from the start that a port's open area "depends on nothing
+  ;; that changes, so it is computed once at startup and the flow solver
+  ;; just indexes it".  It said so and then nobody did it: PORT-AREA was
+  ;; evaluating the crank-slider and a pair of arcsines three times per
+  ;; derivative call, four times per step, a quarter of a million times a
+  ;; simulated second.
+  (area-table nil)
+  (area-steps 0 :type fixnum))
 
 (defun make-port (&key name (kind :crown) threshold-mm height-mm width-mm
                        (corner-mm 3.0d0) (count 1) (cd 0.75d0)
@@ -111,6 +142,10 @@ open-area curve must converge to and a test compares the two."
   ;; friction, §3.9: breakaway, viscous, windage
   (friction-static 0.0d0 :type f64)     ; N m
   (friction-viscous 0.0d0 :type f64)    ; N m s / rad
+  ;; Windage.  Chosen so that friction mean effective pressure comes to
+  ;; about 4.5 bar at 12 000 rpm and 1.5 bar at 6000 — the range a small
+  ;; two-stroke actually shows, and a quantity with a name rather than a
+  ;; coefficient with a feel.
   (friction-windage 0.0d0 :type f64)    ; N m s^2 / rad^2
   (ports nil :type list)
   ;; --- the working fluid and what is burned in it (§3.4, §3.5)
@@ -120,6 +155,18 @@ open-area curve must converge to and a test compares the two."
   ;; per volume, so it cannot have a fuel that is anywhere in particular.
   ;; §5.9 records the same decision from the other end — the carburettor
   ;; is deferred and the mixture simply arrives prepared.
+  ;; The carburettor's throat, and the throttle acts on *this* rather than
+  ;; on the inlet port.  §5.9 defers the carburettor as a *part* — no
+  ;; metering, no atomisation, no float bowl — but its bore is not
+  ;; metering, it is a hole, and leaving it out gave the throttle almost
+  ;; no authority: a fifth-open throttle still passed 54 mm² through the
+  ;; inlet window, which fills a 50 cm³ crankcase without trying, and the
+  ;; engine revved to 9500 rpm at 20%.
+  ;;
+  ;; 13 mm is a real bore for this class.  It sits in *series* with the
+  ;; port, so whichever is tighter governs — which is the whole point of
+  ;; a venturi.
+  (carburettor-bore 0.013d0 :type f64)
   (afr 13.0d0 :type f64)                ; air:fuel by mass.  13, not 14.7:
                                         ; a two-stroke runs rich, partly to
                                         ; cool the piston with fuel it does
@@ -174,6 +221,12 @@ open-area curve must converge to and a test compares the two."
   (web-width 0.0d0 :type f64)
   (crankpin-radius 0.0d0 :type f64)
   (journal-radius 0.0d0 :type f64)
+  ;; The three ports by name, so the hot path does not search a list for
+  ;; them.  PORT-OF still works and is what reads well; these are what the
+  ;; derivative uses.
+  (exhaust-port nil)
+  (transfer-port nil)
+  (inlet-port nil)
   ;; --- derived, all computed in MAKE-ENGINE and settable by nobody
   (crank-radius 0.0d0 :type f64)        ; m, stroke/2
   (rod-ratio 0.0d0 :type f64)           ; lambda = r/l
@@ -189,7 +242,8 @@ open-area curve must converge to and a test compares the two."
           (trapped-cr 7.5d0) (crankcase-cr 1.40d0)
           (recip-mass-g 120.0d0) (flywheel-inertia 5.0d-3)
           (friction-static 0.15d0) (friction-viscous 2.0d-4)
-          (friction-windage 1.5d-6)
+          (friction-windage 2.6d-6)
+          (carburettor-bore-mm 13.0d0)
           (afr 13.0d0) (fuel-lhv 44.0d6)
           (ambient-pressure 101325.0d0) (ambient-temperature 293.0d0)
           (exhaust-pressure 101325.0d0)
@@ -246,6 +300,7 @@ different engine from the one the box claims."
      :friction-static (float friction-static 1.0d0)
      :friction-viscous (float friction-viscous 1.0d0)
      :friction-windage (float friction-windage 1.0d0)
+     :carburettor-bore (* 1.0d-3 (float carburettor-bore-mm 1.0d0))
      :afr (float afr 1.0d0) :fuel-lhv (float fuel-lhv 1.0d0)
      :ambient-pressure (float ambient-pressure 1.0d0)
      :ambient-temperature (float ambient-temperature 1.0d0)
@@ -276,6 +331,9 @@ different engine from the one the box claims."
      :web-width (funcall mm web-width-mm)
      :crankpin-radius (funcall mm crankpin-radius-mm)
      :journal-radius (funcall mm journal-radius-mm)
+     :exhaust-port exhaust
+     :transfer-port (find :transfer ports :key #'port-name)
+     :inlet-port (find :inlet ports :key #'port-name)
      :crank-radius (* 0.5d0 stroke)
      :rod-ratio (/ (* 0.5d0 stroke) rod)
      :piston-area area
@@ -331,8 +389,17 @@ A special variable rather than an argument threaded everywhere, because
 there is one engine and rebinding it is how a test or a scenario asks for
 a different one.")
 
+(declaim (inline port-of))
 (defun port-of (e name)
-  (or (find name (engine-ports e) :key #'port-name)
+  "The named port.  The three the engine actually has are direct slots, so
+this is a case rather than a search — PORT-OF appears in the derivative's
+inner loop, and a list scan there showed up in the profile."
+  (declare (type engine e))
+  (or (case name
+        (:exhaust (engine-exhaust-port e))
+        (:transfer (engine-transfer-port e))
+        (:inlet (engine-inlet-port e))
+        (t (find name (engine-ports e) :key #'port-name)))
       (error "This engine has no ~a port" name)))
 
 (defun engine-displacement-cc (e)

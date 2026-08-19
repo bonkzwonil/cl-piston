@@ -15,6 +15,36 @@
 
 (in-package #:cl-piston)
 
+;;; Compiled for speed.  This file is the simulation's inner loop and the
+;;; profile said so plainly: without this declaim a quarter of the runtime
+;;; went to SB-KERNEL:TWO-ARG-* and friends — generic arithmetic, boxing
+;;; every double-float intermediate, because SBCL will not specialise
+;;; arithmetic it has not been asked to.
+;;;
+;;; Safety stays at 1.  This is a physics model and a type error here is a
+;;; result nobody should trust; the cost of keeping the checks is small
+;;; next to the cost of not having them.
+(declaim (optimize (speed 3) (safety 1) (debug 1)))
+
+;;; Return types, declared.  The `optimize` above is not enough on its own:
+;;; SBCL will happily specialise arithmetic on values it *knows* are
+;;; double-floats, and without an FTYPE it does not know what these return
+;;; — so every caller boxed the result and went through generic arithmetic.
+;;; Declaring the argument types, as these functions already did, tells the
+;;; compiler nothing about the *result*.
+(declaim (ftype (function (engine f64) (values f64 &optional))
+                pin-height piston-descent piston-descent-rate
+                piston-descent-accel rod-angle cylinder-volume
+                crankcase-volume-at crank-angle-at-descent)
+         (ftype (function (engine port f64) (values f64 &optional))
+                port-uncovered-depth port-area port-area-exact)
+         (ftype (function (port f64) (values f64 &optional))
+                port-area-at-depth port-width-at-depth)
+         (ftype (function (engine f64 f64) (values f64 &optional))
+                piston-velocity)
+         (ftype (function (engine) (values f64 &optional)) trapped-volume))
+
+
 ;;; --------------------------------------------------------------------
 ;;; The crank-slider (§3.2)
 ;;; --------------------------------------------------------------------
@@ -218,10 +248,56 @@ trustworthy rather than merely plausible."
                 (* 2.0d0 (sqrt (max 0.0d0 (- (* rc rc) (* v v))))))))
           (t w))))
 
-(defun port-area (e p theta)
-  "Open area of P at crank angle THETA, m²."
+(defparameter *port-table-steps* 7200
+  "Entries per revolution in a port's area table — one every 0.05 °CA.
+
+Fine enough that linear interpolation between neighbours is well inside
+the model's other approximations, and coarse enough that the whole set
+for three ports is under a quarter of a megabyte.")
+
+(defun port-area-exact (e p theta)
+  "Open area of P at THETA, computed rather than looked up, m².
+
+The definition.  PORT-AREA below is this, tabulated — and the suite
+checks the two against each other, which is the only thing that makes a
+table safe to use."
   (declare (type engine e) (type port p) (type f64 theta))
   (port-area-at-depth p (port-uncovered-depth e p theta)))
+
+(defun ensure-port-table (e p)
+  "Build P's area table if it has none.  Idempotent."
+  (declare (type engine e) (type port p))
+  (unless (port-area-table p)
+    (let* ((n *port-table-steps*)
+           (a (mkf64 n))
+           (d (/ (* 2.0d0 pi) n)))
+      (dotimes (i n)
+        (setf (aref a i) (port-area-exact e p (* i d))))
+      (setf (port-area-table p) a (port-area-steps p) n)))
+  p)
+
+(defun port-area (e p theta)
+  "Open area of P at crank angle THETA, m².
+
+Interpolated from the table §3.3 always intended, built on first use.
+This is the single hottest read in the simulation — three ports, four
+Runge–Kutta stages, a quarter of a million steps per simulated second —
+and computing it exactly each time cost more than the thermodynamics it
+feeds."
+  (declare (type engine e) (type port p) (type f64 theta))
+  (let ((tbl (port-area-table p)))
+    (unless tbl
+      (ensure-port-table e p)
+      (setf tbl (port-area-table p)))
+    (locally (declare (type f64v tbl))
+      (let* ((n (port-area-steps p))
+             (u (/ (* (mod theta (* 2.0d0 pi)) n) (* 2.0d0 pi)))
+             (i (floor u))
+             (f (- u i))
+             (i0 (mod i n))
+             (i1 (mod (1+ i) n)))
+        (declare (type fixnum n i i0 i1) (type f64 u f))
+        (+ (* (- 1.0d0 f) (aref tbl i0)) (* f (aref tbl i1)))))))
 
 (defun port-open-p (e p theta)
   (declare (type engine e) (type port p) (type f64 theta))
@@ -233,13 +309,25 @@ trustworthy rather than merely plausible."
 For a crown port the crown crosses the top edge on the way down at θ and
 again on the way up at 2π − θ.  For the skirt-controlled inlet the same
 crossing means the opposite thing, so the two swap.  Neither can be
-chosen: that is §3.3, and it is the defining constraint of the type."
+chosen: that is §3.3, and it is the defining constraint of the type.
+
+**Memoised**, and it has to be.  Deriving the angle means inverting the
+crank-slider, which is a bisection — eighty iterations, each with a sine,
+a cosine and a square root.  The event handler asks for these timings
+every step and the answer never changes, so before this cache the
+inversion was forty per cent of the simulation's total runtime.  The
+result is a fixed property of the engine and is stored on the port."
   (declare (type engine e) (type port p))
-  (let ((theta (crank-angle-at-descent e (port-threshold p))))
-    (ecase (port-kind p)
-      (:crown (values theta (- (* 2.0d0 pi) theta)
-                      (- (* 2.0d0 pi) (* 2.0d0 theta))))
-      (:skirt (values (- (* 2.0d0 pi) theta) theta (* 2.0d0 theta))))))
+  (unless (port-timed p)
+    (let ((theta (crank-angle-at-descent e (port-threshold p))))
+      (multiple-value-bind (o c d)
+          (ecase (port-kind p)
+            (:crown (values theta (- (* 2.0d0 pi) theta)
+                            (- (* 2.0d0 pi) (* 2.0d0 theta))))
+            (:skirt (values (- (* 2.0d0 pi) theta) theta (* 2.0d0 theta))))
+        (setf (port-open-angle p) o (port-close-angle p) c
+              (port-duration p) d (port-timed p) t))))
+  (values (port-open-angle p) (port-close-angle p) (port-duration p)))
 
 (defun blowdown-angle (e)
   "The gap between exhaust opening and transfer opening, radians.

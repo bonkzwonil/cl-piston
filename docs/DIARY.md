@@ -647,3 +647,120 @@ than motored across the speed range, consistently.
 
 Worth recording for how it was caught: not by a test, and not by listening.
 By asking whether a number could possibly be right.
+
+---
+
+## Performance — making it run in real time
+
+*2026-08-19*
+
+M5 made the engine audible and immediately made a problem visible: the
+simulation ran at **0.32× real time** at 6000 rpm, and audio only works near
+real time (§7.6). Four fixes, in the order the profiler asked for them.
+
+### Forty per cent of the runtime was recomputing a constant
+
+`sb-sprof` put `crank-angle-at-descent` at 40% of total time. That function
+inverts the crank-slider by bisection — eighty iterations, each with a sine, a
+cosine and a square root — and it was being called from the event handler
+**every step**, twice, to derive port timings that are fixed properties of the
+engine and had not changed since it was constructed.
+
+Memoising them onto the port took the simulation from 0.32× to 0.56×.
+
+Worth recording as a general point: this was not slow code. It was *correct*
+code called from the wrong place, and no amount of optimising the bisection
+would have found it. The profiler found it in one run; reading the code had
+not, across three milestones.
+
+### Declaring argument types tells the compiler nothing about results
+
+With the bisection gone the profile was flat and about a quarter of it was
+`SB-KERNEL:TWO-ARG-*` and friends — generic arithmetic, boxing every
+double-float intermediate.
+
+`(declaim (optimize (speed 3)))` alone barely helped, which was the surprise.
+The functions all declared their *arguments* — `(declare (type f64 theta))` —
+and none declared what they *returned*, so every caller received something of
+unknown type and every arithmetic operation on it went through the generic
+path.
+
+Adding `ftype` proclamations took it from 0.58× to 0.82×. The lesson is
+narrow and useful: **in SBCL, declaring inputs speeds up the function;
+declaring outputs speeds up everyone who calls it.**
+
+### The design had specified the optimisation three milestones earlier
+
+§3.3 says, and has said since the concept was written, that a port's open area
+"depends on nothing that changes, so it is computed once at startup and the
+flow solver just indexes it". `make-port-table` was written at M1 and tested at
+M1. Nothing ever used it: `port-area` computed the crank-slider and a pair of
+arcsines on every call, three ports deep, four Runge–Kutta stages deep, a
+quarter of a million steps per simulated second.
+
+Wiring in the table that already existed: 0.82× to 1.35×.
+
+A design document is not an implementation, and a test that a table is correct
+is not a test that anything reads it.
+
+### The step was finer than it needed to be, and M1 had already said so
+
+Cumulatively the above gave 3.9×, which was still not enough headroom once
+graphics and audio were added. So the step bound became a setting — and
+measuring the settings turned up something better than a knob.
+
+At 0.5 °CA instead of 0.25 the answers move by 0.03% on IMEP, 0.3% on peak
+pressure, and *nothing at two decimal places* on the three scavenging
+efficiencies — for two and a half times the speed. M1's convergence test had
+been reporting exactly this since it was written: halving the step did not
+change the result, which means the step was already smaller than necessary.
+Nobody read it as a statement about the default.
+
+`:normal` is now the default and the suite pins itself to `:fine`, so a
+published number is never produced at a resolution nobody would publish.
+
+End to end, with simulation, audio, geometry and HUD all running: **0.32× to
+1.84×** at 6000 rpm.
+
+---
+
+## Taming the revs — two things that were missing rather than wrong
+
+*2026-08-19*
+
+The engine reached 9500 rpm at a fifth throttle and would not stop
+accelerating at full. Holding it on a dyno and reading the torque balance
+showed why, and neither cause was a bug in what existed — both were things
+that did not exist.
+
+### The throttle had almost no authority, because there was no carburettor
+
+The throttle multiplied the *inlet port* area. A fifth of a 272 mm² window is
+still 54 mm², and 54 mm² fills a 50 cm³ crankcase without trying — so a
+fifth-open throttle made 2.89 N·m against a fully-open 3.55.
+
+A real engine does not restrict flow at the port. It restricts it at the
+carburettor, whose bore for this class is 12 to 15 mm. §5.9 had deferred the
+carburettor as a *part* — metering, atomisation, float bowl, none of which the
+model needs — and in deferring the part had also, without noticing, deferred
+the hole. A bore is not metering.
+
+Thirteen millimetres, in series with the port so the tighter one governs, took
+the 20% throttle balance from 9500 rpm to about 6300.
+
+### An engine with nothing to drive has nothing to do but accelerate
+
+§8.2's load control is a brake: constant torque, which is what a dynamometer
+applies and the right model for one. It is the wrong model for what an engine
+is usually attached to.
+
+Almost everything an engine drives loads it as **ω²** — a propeller, a fan, a
+vehicle against aerodynamic drag — and that quadratic characteristic is what
+makes a throttle behave like a throttle. Against a constant brake an engine
+either pulls away or stalls; against a quadratic load *every throttle opening
+has a speed at which it settles*. With a light fan the sweep runs 3644, 5724,
+7330, 7900 rpm across 10%, 25%, 50% and 100% throttle, which is a throttle.
+
+Neither of these replaces M9. Full-throttle over-rev is still the tuned pipe's
+business, and lightening the load still lets the engine run away, which is what
+an unloaded two-stroke does.

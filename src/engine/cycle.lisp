@@ -40,11 +40,97 @@
 
 (in-package #:cl-piston)
 
-(defparameter *max-crank-step* (* 0.25d0 (/ pi 180.0d0))
-  "Largest crank advance per step, radians.  §3.4's 0.25 °CA.")
+;;; Compiled for speed.  This file is the simulation's inner loop and the
+;;; profile said so plainly: without this declaim a quarter of the runtime
+;;; went to SB-KERNEL:TWO-ARG-* and friends — generic arithmetic, boxing
+;;; every double-float intermediate, because SBCL will not specialise
+;;; arithmetic it has not been asked to.
+;;;
+;;; Safety stays at 1.  This is a physics model and a type error here is a
+;;; result nobody should trust; the cost of keeping the checks is small
+;;; next to the cost of not having them.
+(declaim (optimize (speed 3) (safety 1) (debug 1)))
 
-(defparameter *combustion-crank-step* (* 0.10d0 (/ pi 180.0d0))
-  "And 0.1 °CA while burning, which is where the stiffness is.")
+;;; Return types again — see engine/geom.lisp.
+(declaim (ftype (function (engine f64) (values f64 &optional))
+                effective-inertia inertia-gradient)
+         (ftype (function (engine f64 f64) (values f64 &optional))
+                gas-force gas-torque side-thrust rod-force friction-torque)
+         (ftype (function (engine engine-state) (values f64 &optional))
+                cylinder-pressure crankcase-pressure)
+         (ftype (function (f64 f64) (values f64 &optional)) burn-elapsed))
+
+
+(defparameter *max-crank-step* (* 0.50d0 (/ pi 180.0d0))
+  "Largest crank advance per step, radians.  Set by SET-SIMULATION-QUALITY;
+this is the :normal value.")
+
+(defparameter *combustion-crank-step* (* 0.20d0 (/ pi 180.0d0))
+  "And the same while burning, which is where the stiffness is.")
+
+;;; --------------------------------------------------------------------
+;;; Resolution, and what it costs
+;;; --------------------------------------------------------------------
+;;;
+;;; The step bound decides both accuracy and speed, and the two pull
+;;; against each other in a way that is worth being able to choose
+;;; between rather than having chosen once.
+;;;
+;;; §7.6 needs the simulation to keep up with the sound card: audio only
+;;; works near real time, and at 0.25 °CA a 9000 rpm engine runs at about
+;;; nine tenths of real time on this machine before anything is drawn.
+;;; A coarser step buys the headroom.
+;;;
+;;; What it costs is measured rather than asserted — see the table in
+;;; §4.3 — and the important part is *where* it costs: the coarse setting
+;;; is fine for listening and looking, and the fine one is what any
+;;; number quoted as a result must come from.  `make test` runs at :fine
+;;; regardless of this variable, so an acceptance figure can never be
+;;; produced at a resolution nobody would publish.
+
+(defparameter *simulation-quality* :normal
+  "One of :fine, :normal or :fast.  See SET-SIMULATION-QUALITY.
+
+**:normal is the default, and that is a measured decision.**  Against
+:fine it changes IMEP by 0.03%, peak pressure by 0.3%, and delivery,
+trapping and scavenging efficiency by nothing at two decimal places —
+while running about two and a half times faster.  M1's convergence test
+had already said as much without anyone drawing the conclusion: halving
+the step did not move the answer, which means the step was smaller than
+it needed to be.
+
+The suite runs at :fine regardless, so an acceptance figure is always
+produced at the reference resolution.")
+
+(defparameter *quality-steps*
+  ;; name     Δθ_max   Δθ during combustion   (degrees)
+  '((:fine    0.25d0   0.10d0)
+    (:normal  0.50d0   0.20d0)
+    (:fast    1.00d0   0.40d0))
+  "Crank-angle bounds per quality setting, in degrees.")
+
+(defun set-simulation-quality (quality)
+  "Choose the integrator's step bound.  Returns the two angles in degrees.
+
+:fine is the reference and is what every published number and every test
+uses.  :normal and :fast trade accuracy for the headroom §7.6 needs to
+keep audio running in real time."
+  (let ((row (assoc quality *quality-steps*)))
+    (unless row
+      (error "Unknown simulation quality ~s; expected one of ~{~s~^, ~}"
+             quality (mapcar #'first *quality-steps*)))
+    (destructuring-bind (name coarse fine) row
+      (setf *simulation-quality* name
+            *max-crank-step* (* coarse (/ pi 180.0d0))
+            *combustion-crank-step* (* fine (/ pi 180.0d0)))
+      (values coarse fine))))
+
+(defmacro with-simulation-quality ((quality) &body body)
+  "Run BODY at a given resolution and put the setting back afterwards."
+  (let ((old (gensym)))
+    `(let ((,old *simulation-quality*))
+       (unwind-protect (progn (set-simulation-quality ,quality) ,@body)
+         (set-simulation-quality ,old)))))
 
 (defparameter *max-time-step* 1.0d-4
   "Largest step in seconds, governing when the engine turns slowly or not
@@ -278,7 +364,19 @@ calculation would be a plausible noise rather than this engine's."
          (p-in (port-of e :inlet))
          (a-ex (port-area e p-ex theta))
          (a-tr (port-area e p-tr theta))
-         (a-in (* (clampd throttle 0.0d0 1.0d0) (port-area e p-in theta)))
+         ;; Inlet: the port and the throttled carburettor throat in
+         ;; **series**, so whichever is tighter governs.  Two restrictions
+         ;; one behind the other combine as 1/A² = 1/A₁² + 1/A₂², which is
+         ;; what makes a venturi a venturi — and what gives the throttle
+         ;; the authority it had none of when it scaled the port instead.
+         (a-carb (* (clampd throttle 0.0d0 1.0d0)
+                    0.25d0 pi (engine-carburettor-bore e)
+                    (engine-carburettor-bore e)))
+         (a-port (port-area e p-in theta))
+         (a-in (if (or (<= a-carb 0.0d0) (<= a-port 0.0d0))
+                   0.0d0
+                   (/ 1.0d0 (sqrt (+ (/ 1.0d0 (* a-carb a-carb))
+                                     (/ 1.0d0 (* a-port a-port)))))))
          (p-amb (engine-ambient-pressure e))
          (t-amb (engine-ambient-temperature e))
          (p-exh (engine-exhaust-pressure e)))
@@ -461,7 +559,21 @@ calculation would be a plausible noise rather than this engine's."
            ;; engine and entirely in the way of that particular test.
            (force (if (%ctl controls :gas t) (gas-force e pc pk) 0.0d0))
            (tau-gas (gas-torque e theta force))
-           (load (float (%ctl controls :load 0.0d0) 1.0d0))
+           ;; Two kinds of load, because they are different machines.
+           ;;
+           ;; :LOAD is a brake — constant torque, what a dynamometer
+           ;; applies and what §8.2's slider does.
+           ;;
+           ;; :FAN is a *quadratic* load, τ = k·ω², which is what almost
+           ;; everything an engine actually drives looks like: a
+           ;; propeller, a cooling fan, a vehicle against aerodynamic
+           ;; drag.  It matters because it is what makes a throttle a
+           ;; throttle.  Against a constant brake an engine either pulls
+           ;; away or stalls; against a quadratic load every throttle
+           ;; opening has a speed where it settles, which is the
+           ;; behaviour anyone who has used an engine expects.
+           (load (+ (float (%ctl controls :load 0.0d0) 1.0d0)
+                    (* (float (%ctl controls :fan 0.0d0) 1.0d0) omega omega)))
            (applied (float (%ctl controls :applied 0.0d0) 1.0d0))
            (tau-load (if (< (abs omega) 1.0d-4)
                          0.0d0

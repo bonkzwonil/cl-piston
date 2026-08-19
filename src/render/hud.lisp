@@ -437,6 +437,8 @@ Returns (values width height), the same numbers HUD-PANEL-SIZE gives."
     ("0 - 9" . "THROTTLE")
     ("I" . "IGNITION ON/OFF")
     ("M" . "MUTE")
+    ("K" . "STEP RESOLUTION")
+    ("L" . "LOAD")
     ("UP / DOWN" . "KICK / BRAKE")
     ("SPACE" . "PAUSE")
     ("+ / -" . "TIME")
@@ -470,7 +472,8 @@ most of why."
 
 (defun engine-hud-rows (e s &key (fps 0.0) (speed 1.0) section paused
                                  drive brake (throttle 0.0) (ignition t)
-                                 (sound nil))
+                                 (sound nil) (quality nil) (realtime nil)
+                                 (load-name nil))
   "The telemetry panel's rows.
 
 Every number is read from the model on the spot rather than accumulated
@@ -531,7 +534,14 @@ simulation that could disagree with the first."
                                                        cycles))))))
           :rule
           (cons "THROTTLE" (format nil "~D%" (round (* 100 throttle))))
+          (cons "LOAD" (if load-name (string-upcase (string load-name)) "-"))
           (cons "SOUND" (or sound "-"))
+          (cons "STEPS" (if quality (string-upcase (string quality)) "-"))
+          ;; Achieved against requested.  The one number that says whether
+          ;; what you are hearing is what you are watching.
+          (cons "REALTIME" (if realtime
+                               (format nil "~,2FX" realtime)
+                               "-"))
           (cons "TIME" (format nil "~,4FX" speed))
           (cons "SECTION" (if section (format nil "~,1F MM" (* 1d3 section)) "OFF"))
           (cons "STATE" (cond (paused "PAUSED")
@@ -544,7 +554,8 @@ simulation that could disagree with the first."
 (defun draw-engine-hud (h e s vw vh &key (fps 0.0) (speed 1.0) section
                                          paused drive brake (keys t)
                                          (throttle 0.0) (ignition t)
-                                         (sound nil))
+                                         (sound nil) (quality nil)
+                                         (realtime nil) (load-name nil))
   "Both panels, plus the exhaust-opening bar along the bottom."
   (declare (type hud h))
   (let ((theta (engine-state-theta s)))
@@ -554,7 +565,8 @@ simulation that could disagree with the first."
                    (engine-hud-rows e s :fps fps :speed speed :section section
                                         :paused paused :drive drive :brake brake
                                         :throttle throttle :ignition ignition
-                                        :sound sound)
+                                        :sound sound :quality quality
+                                        :realtime realtime :load-name load-name)
                    :title "ENGINE" :scale 2.0)
       (declare (ignore w))
       (when keys

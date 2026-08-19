@@ -17,6 +17,12 @@
 (def-suite cl-piston)
 (in-suite cl-piston)
 
+;;; The suite runs at the reference resolution regardless of what the
+;;; default happens to be.  §3.12's bands are what this project publishes,
+;;; and a published number produced at a step nobody would publish is not
+;;; a result — it is a coincidence that happened to be inside the band.
+(pist:set-simulation-quality :fine)
+
 (defun about= (a b &optional (eps 1.0d-5))
   "Float comparison with an absolute tolerance.  Absolute rather than
 relative because every quantity compared in this suite is O(1) — matrix
