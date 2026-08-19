@@ -305,6 +305,16 @@ real thing rather than our summary of it."
           (sb-sys:interactive-interrupt ()
             (format *error-output* "~&~%interrupted~%")
             130)
+          ;; `cl-piston --help | head` closes the pipe before we have
+          ;; finished writing, which is not an error on anybody's part.
+          ;; Complaining about it would make the program the only thing on
+          ;; the machine that objects to being piped into head.
+          (stream-error (c)
+            (if (member (stream-error-stream c)
+                        (list *standard-output* *error-output*))
+                0
+                (progn (format *error-output* "~&~a: ~a~%" *program-name* c)
+                       1)))
           (error (c)
             (format *error-output* "~&~a: ~a~%~
                                     (set CL_PISTON_DEBUG=1 for a backtrace)~%"
