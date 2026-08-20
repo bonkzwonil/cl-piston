@@ -14,11 +14,14 @@
   ;; and both release workflows refuse a tag that disagrees with it — so
   ;; this line is the one place it is written down.  See docs/shipping.md.
   ;;
-  ;; 0.7.0: M0-M6 and M4.1 done — the exhaust plume is in, and with it the
-  ;; §8.2 throttle as a control rather than a set of presets.  M7's
-  ;; instruments are next.  Pre-1.0 because §9's milestone list is not
-  ;; finished, not because anything here is unsound.
-  :version "0.7.0"
+  ;; 0.8.0: M0-M6 and M4.1 done.  The exhaust plume, the §8.2 throttle as a
+  ;; control rather than a set of presets, and the engine itself opened up
+  ;; — MAKE-ENGINE's arguments were always the whole description, and now
+  ;; the window will run any of them (`make live ENGINE=125`), the kick
+  ;; scales with the engine it is kicking, and there is a banana for
+  ;; scale.  M7's instruments are next.  Pre-1.0 because §9's milestone
+  ;; list is not finished, not because anything here is unsound.
+  :version "0.8.0"
   :depends-on ()                        ; the core stays dependency-free
   :serial t
   :pathname "src"
