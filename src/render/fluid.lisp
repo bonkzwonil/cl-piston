@@ -50,6 +50,8 @@ grow into once there is a frame budget to measure it against.")
   (press 0 :type unsigned-byte) (press2 0 :type unsigned-byte)
   (diverg 0 :type unsigned-byte)
   (solid 0 :type unsigned-byte)
+  ;; Simulated time owed to the air but not yet walked — see FLUID-ADVANCE.
+  (clock 0.0d0 :type double-float)
   ;; programs
   ;; Two variants of each, because a GLSL image binding carries its
   ;; format and an r16f texture cannot be written through an rgba16f
@@ -95,11 +97,24 @@ haze hangs.")
   "epsilon for vorticity confinement.  Large-looking because it is
 multiplied by the cell size, which is millimetres.")
 
-(defparameter *fluid-dissipation* 0.997d0
-  "Per-step survival of the smoke density.  Not physics — the real thing
-disperses below the grid rather than disappearing — but a field that
-only ever accumulates eventually whites out the screen, and dispersal
-this coarse grid cannot represent has to go somewhere.")
+(defparameter *fluid-dissipation* 0.835d0
+  "Per-*second* survival of the smoke density.  Not physics — the real
+thing disperses below the grid rather than disappearing — but a field
+that only ever accumulates eventually whites out the screen, and
+dispersal this coarse grid cannot represent has to go somewhere.
+
+Per second, and the unit is the whole point.  Written as a per-*step*
+constant, which it was, decay happens once a frame however much time a
+frame stands for, while everything else in the solver — advection,
+buoyancy, confinement, and the injection itself — scales with the step
+as a rate should.  Slowing the simulation down then shrinks what goes in
+without shrinking what comes out, and the plume starves: over the same
+two seconds of simulated time the peak density went 45.2 at 1x, 2.5 at
+0.15x and 0.30 at 0.05x, which on screen is an engine that stops smoking
+as soon as you slow it down to look at it.
+
+0.835 per second is 0.997 per frame at 60 Hz, so a window at 1x sees
+what it always saw.")
 
 (defun fluid-domain (e)
   "The box the plume lives in, as (values origin size), metres.
@@ -287,6 +302,7 @@ and subtly wrong on another, which is the worst kind.")
   "Still air at ambient everywhere.  Leaves the obstacle field alone —
 that is geometry, not state."
   (declare (type fluid f))
+  (setf (fluid-clock f) 0.0d0)
   (%fluid-uniforms f (fluid-p-clear f) 0.0d0)
   (let ((loc (gl:get-uniform-location (fluid-p-clear f) "u_ambient")))
     (when (>= loc 0) (gl:uniformf loc (float ambient 1.0f0))))
@@ -389,7 +405,7 @@ texture answers to which slot."
        (rotatef (,field ,f) (fluid-diverg ,f)))))
 
 (defun fluid-inject (f dt &key mouth axis (radius 0.01d0) (speed 0.0d0)
-                               (density-rate 0.0d0)
+                               (density 0.0d0)
                                (temperature *fluid-ambient-temperature*))
   "Put gas into the field at MOUTH, heading along AXIS.
 
@@ -412,7 +428,7 @@ knows how to place them."
       (u3 "u_axis" axis)
       (u1 "u_radius" radius)
       (u1 "u_speed" speed)
-      (u1 "u_dens_rate" density-rate)
+      (u1 "u_smoke" density)
       (u1 "u_temp_gas" temperature))
     (%bind-in 0 (fluid-vel f))  (gl:uniformi (gl:get-uniform-location prog "u_vel") 0)
     (%bind-in 1 (fluid-dens f)) (gl:uniformi (gl:get-uniform-location prog "u_dens") 1)
@@ -440,7 +456,9 @@ round leaves it in, and a field with sources in it grows."
 
     ;; 1. advect velocity by itself, then the carried fields by it
     (%fluid-advect-velocity f dt)
-    (%advect-scalar f dt fluid-dens fluid-dens2 *fluid-dissipation* 0.0d0)
+    ;; Survival over *this* step, from the per-second rate.
+    (%advect-scalar f dt fluid-dens fluid-dens2
+                    (expt *fluid-dissipation* dt) 0.0d0)
     (%advect-scalar f dt fluid-temp fluid-temp2 1.0d0
                     *fluid-ambient-temperature*)
 
@@ -574,16 +592,18 @@ asserting on."
 burns its lubricant, so even perfectly scavenged it leaves a haze — this
 is the floor under the smoke that no amount of tuning removes.")
 
-(defparameter *plume-smoke-gain* 30000.0d0
-  "Smoke units per kilogram of unburned charge leaving the port.
+(defparameter *plume-smoke-gain* 42.0d0
+  "Smoke units per unit of soot loading in the leaving gas.
 
-Chosen so that the field is O(1) where the plume is thick, which is the
-only thing it is for: the *shape* of the smoke is the engine's output —
-it is mass flow times unburned fraction, every step — and this turns that
-into a number the raymarch can use without either underflowing or
-saturating.  Paired with *PLUME-OPACITY*, which is how dark a unit of it
-looks; the product is the only thing that matters and the split is so
-that one of them can be adjusted without relearning the other.")
+A *concentration* scale, not a rate.  The shape of the smoke is still the
+engine's output — the unburned fraction leaving the port, gated on there
+being a fire — and this turns that into a number the raymarch can use
+without underflowing or saturating.  How much of it reaches the air comes
+from the jet that carries it, which the fluid already solves.
+
+Paired with *PLUME-OPACITY*, which is how dark a unit of it looks; the
+product is the only thing that matters and the split is so that one can
+be adjusted without relearning the other.")
 
 (defun exhaust-mouth (e)
   "Centre of the stub outlet, metres — where the gas enters the air."
@@ -632,9 +652,76 @@ blowdown and low between pulses, without anything having to say so."
          ;; sets whether there is any, which are different questions and
          ;; were being answered by the same number.
          (combustion (state-combustion-activity e s))
-         (smoke (* *plume-smoke-gain* mdot combustion
-                   (+ fresh *plume-oil-fraction*))))
+         ;; A *concentration* — the soot loading of the gas leaving right
+         ;; now — and not a rate, so there is no MDOT in it.  How much
+         ;; smoke reaches the air is this loading times the gas that
+         ;; carries it, and the gas that carries it is the jet, which the
+         ;; fluid already has.  Multiplying here as well would count the
+         ;; flow twice, and expressing it as an amount per second makes
+         ;; what the domain holds depend on the step size (see the inject
+         ;; kernel).
+         (smoke (if (plusp mdot)
+                    (* *plume-smoke-gain* combustion
+                       (+ fresh *plume-oil-fraction*))
+                    0.0d0)))
     (values speed tg smoke mdot)))
+
+(defparameter *fluid-step* (/ 1.0d0 60)
+  "The simulated interval the air advances in, seconds.
+
+Fixed, and that is the point.  Semi-Lagrangian advection is stable at any
+step but only *accurate* while a parcel stays near its own neighbourhood,
+and an exhaust jet offers nothing of the kind: at a sixtieth of a second
+and a 4.8 mm cell, a 24 m/s bulk flow traces back eighty cells.  Cells
+all over the domain then sample the handful near the mouth and copy it,
+which does not merely blur the plume, it *manufactures* it — the field
+held 25 times more smoke at 1x than the same two seconds of simulated
+time held at 0.15x, from an identical amount injected.
+
+Neither answer can be called the right one without a step small enough to
+resolve the jet, and that is roughly a hundred and seventy sub-steps a
+frame, which is not on offer.  What is on offer, and is what the picture
+actually needs, is that the plume look the same however fast the clock is
+running.  So the air advances in fixed increments of simulated time with
+the remainder carried, exactly as §4.3's engine does against the wall
+clock — one step a frame at 1x, so what the window has always shown is
+unchanged, and one step every few frames in slow motion instead of a
+smaller step every frame.")
+
+(defparameter *fluid-max-steps-per-frame* 3
+  "The most the air will walk in one call.  A frame-time budget: each step
+costs a few milliseconds, and a plume is not worth dropping the frame
+rate for.  The interval is always covered in full — what a low cap buys
+is fewer, coarser steps, never a plume that lags the engine.")
+
+(defparameter *fluid-steps-per-revolution* 12
+  "How finely the air would like to resolve one turn of the crank.
+
+The exhaust port is open for something like a quarter of a revolution, so
+a dozen steps to the turn puts about three inside the open phase — enough
+for the plume to leave in a puff bounded by the port rather than by the
+renderer's own clock.
+
+This is the number that ties the plume to the *piston*.  Stepping the air
+on a fixed wall of simulated time instead — which is what it did — means
+that in slow motion a step lands every few frames wherever the crank
+happens to be, so the plume pulses on a timer of its own at a rate that
+has nothing to do with the engine.  At 1x it cannot be honoured, because
+a frame at 4000 rpm covers more than one revolution and eleven fluid
+steps a frame is not affordable; that costs nothing worth having, since
+at 1x a frame spans more than a whole exhaust event and individual puffs
+are not on the screen to be seen anyway.  Slow the simulation down to
+watch, and there is budget to resolve it, which is precisely when it
+matters.")
+
+(defun %fluid-target-step (state)
+  "The step the air would like, from how fast the crank is turning."
+  (let* ((omega (abs (engine-state-omega state)))
+         (revolution (if (> omega 1.0d-3)
+                         (/ (* 2.0d0 pi) omega)
+                         *fluid-step*)))
+    (max 1.0d-5 (min *fluid-step*
+                     (/ revolution *fluid-steps-per-revolution*)))))
 
 (defstruct (exhaust-flux (:constructor make-exhaust-flux))
   "What went out of the exhaust over an interval, accumulated.
@@ -659,7 +746,7 @@ short next to a revolution and smooths out when it is not, without
 anything deciding which regime it is in."
   (seconds 0.0d0 :type double-float)      ; interval covered
   (impulse 0.0d0 :type double-float)      ; ∫ speed dt, m
-  (smoke 0.0d0 :type double-float)        ; ∫ smoke-rate dt
+  (smoke 0.0d0 :type double-float)        ; ∫ mdot × loading dt, kg
   (mass 0.0d0 :type double-float)         ; ∫ mdot dt, kg
   (heat 0.0d0 :type double-float))        ; ∫ mdot T dt, kg·K
 
@@ -677,7 +764,9 @@ anything deciding which regime it is in."
   (multiple-value-bind (speed tg smoke mdot) (exhaust-jet e s :throttle throttle)
     (incf (exhaust-flux-seconds flux) dt)
     (incf (exhaust-flux-impulse flux) (* speed dt))
-    (incf (exhaust-flux-smoke flux) (* smoke dt))
+    ;; Mass-weighted, like the heat below: what is wanted is the loading
+    ;; of the gas that actually left, not of the crank angles it left at.
+    (incf (exhaust-flux-smoke flux) (* smoke mdot dt))
     (incf (exhaust-flux-mass flux) (* mdot dt))
     (incf (exhaust-flux-heat flux) (* mdot tg dt)))
   flux)
@@ -699,8 +788,8 @@ that survives the two clocks running at different speeds."
   (let ((secs (exhaust-flux-seconds flux)))
     (when (<= secs 0.0d0) (return-from fluid-inject-flux 0.0d0))
     (let* ((speed (/ (exhaust-flux-impulse flux) secs))
-           (smoke (/ (exhaust-flux-smoke flux) secs))
            (mass (exhaust-flux-mass flux))
+           (smoke (if (plusp mass) (/ (exhaust-flux-smoke flux) mass) 0.0d0))
            ;; Mass-weighted, so the temperature is that of the gas that
            ;; actually left rather than of the crank angles it left at.
            (tg (if (plusp mass)
@@ -711,10 +800,55 @@ that survives the two clocks running at different speeds."
                     :axis (v3 1 0 0)
                     :radius (* 0.5d0 (engine-exhaust-stub-bore engine))
                     :speed (min speed 340.0d0)
-                    :density-rate smoke
+                    :density smoke
                     :temperature tg)
       (when reset (exhaust-flux-reset flux))
       speed)))
+
+(defun fluid-advance (f flux elapsed &key (engine *engine*) state)
+  "Advance the air by ELAPSED seconds of simulated time.
+
+Injects the accumulated FLUX and returns the number of steps taken.
+
+STATE, when given, ties the step to the crank rather than to a clock of
+the renderer's own — see *FLUID-STEPS-PER-REVOLUTION*.  Without it the
+step is *FLUID-STEP*.
+
+The interval is always covered in full: the cap on steps per call makes
+them coarser, never fewer than the elapsed time requires, so the plume
+cannot fall behind the engine.
+
+The flux is *not* reset until a step actually happens.  In deep slow
+motion several frames go by between steps, and the exhaust that left the
+engine during them belongs to the next one; dropping it would make the
+plume thinner the slower the simulation ran, which is the bug this
+function exists to end rather than a second version of it."
+  (declare (type fluid f) (type exhaust-flux flux))
+  (incf (fluid-clock f) (max 0.0d0 (float elapsed 1.0d0)))
+  (let* ((owed (fluid-clock f))
+         (target (if state (%fluid-target-step state) *fluid-step*)))
+    (when (< owed (min target *fluid-step*))
+      ;; Not enough simulated time yet to be worth a step.  The flux keeps
+      ;; accumulating and the clock keeps it, so nothing is lost — this is
+      ;; what lets deep slow motion take one proper step every few frames
+      ;; instead of a vanishingly small one every frame.
+      (return-from fluid-advance 0))
+    (let* ((n (max 1 (min *fluid-max-steps-per-frame*
+                          (ceiling owed target))))
+           ;; The interval is covered in full whatever the cap allows, so
+           ;; the plume never falls behind the engine; a low cap makes the
+           ;; steps coarser, not fewer than the clock requires.
+           (step (/ owed n)))
+      (setf (fluid-clock f) 0.0d0)
+      (dotimes (i n)
+        ;; RESET only on the last, or the second sub-step would find an
+        ;; empty flux and inject nothing: the rate has to stay put so that
+        ;; each of the N steps contributes rate x step and the interval
+        ;; delivers rate x owed, which is what was actually exhausted.
+        (fluid-inject-flux f flux step :engine engine
+                                       :reset (= i (1- n)))
+        (fluid-step f step))
+      n)))
 
 (defun fluid-inject-exhaust (f e s dt &key (throttle 0.25d0))
   "Put this step's exhaust into the air.  Returns the jet speed, m/s."
@@ -730,7 +864,7 @@ that survives the two clocks running at different speeds."
                   ;; speed of sound for one step, and a semi-Lagrangian
                   ;; trace that long simply leaves the domain.
                   :speed (min speed 340.0d0)
-                  :density-rate smoke
+                  :density smoke
                   :temperature tg)
     speed))
 

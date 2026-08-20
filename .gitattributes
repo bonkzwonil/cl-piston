@@ -28,6 +28,7 @@
 # and a header, and only looks wrong.
 *.png binary
 *.jpg binary
+*.gif binary
 
 # Packaged artefacts, for the same reason.
 *.AppImage binary

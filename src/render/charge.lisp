@@ -214,6 +214,15 @@ a revolution."
 ;;; A hand-drawn vector field would not have that property and the
 ;;; renormalisation would be papering over it every frame.
 
+(defparameter *duct-survival* 0.002d0
+  "Per-*second* survival of charge in the exhaust duct beyond the window.
+
+The duct is not a modelled volume (§3.4 has two, and this is neither); it
+exists so that gas leaving the cylinder is seen to leave.  It therefore
+thins as it goes, and the rate is per second so that the picture does not
+depend on the frame rate.  0.002 per second is 0.90 per frame at 60 Hz,
+which is what it was written as.")
+
 (defparameter *loop-gain* 40.0d0
   "How vigorously the transfer flow stirs the cylinder.
 
@@ -226,21 +235,22 @@ that short-circuits.")
 (defun charge-velocity (e theta omega transfer-flow x y crown)
   "(values u v), m/s, at a point in the cylinder.
 
-Two terms.  The gas follows the piston — all of it, scaled so the crown
-carries it fully and the head not at all — and on top of that a single
-recirculating cell: **the Schnürle loop**, up the side away from the
-exhaust, across under the head, down the exhaust side.  Its strength is
-the actual transfer mass flow, so it exists only while the transfers are
-passing charge and dies away with them."
-  (declare (type engine e) (type f64 theta omega transfer-flow x y crown))
+One term: a single recirculating cell — **the Schnürle loop**, up the side
+away from the exhaust, across under the head, down the exhaust side.  Its
+strength is the actual transfer mass flow, so it exists only while the
+transfers are passing charge and dies away with them.
+
+The gas following the piston is *not* here, though it was.  Written as a
+velocity it has to survive the advection's one-cell-per-call limiter, and
+at a frame per step it does not: the column ended up 22.6 mm short of the
+crown at mid-expansion.  It is a remap in CHARGE-STEP instead, which is
+exact at any step size, and leaving a copy here as well would move the
+column twice."
+  (declare (type engine e) (type f64 theta omega transfer-flow x y crown)
+           (ignorable omega))
   (let* ((top (chamber-height e))
          (h (max 1.0d-4 (- top crown)))
          (r (* 0.5d0 (engine-bore e)))
-         ;; The crown descends at ω·ds/dθ; +y is up, so the gas above it is
-         ;; carried *down* at that speed, fully at the crown and not at all
-         ;; at the head.
-         (follow (* (- (* omega (piston-descent-rate e theta)))
-                    (clampd (/ (- top y) h) 0.0d0 1.0d0)))
          ;; the loop, from ψ = A·sin(π(x+r)/2r)·sin(π(y−crown)/h)
          (sx (sin (/ (* pi (+ x r)) (* 2.0d0 r))))
          (cx (cos (/ (* pi (+ x r)) (* 2.0d0 r))))
@@ -252,7 +262,7 @@ passing charge and dies away with them."
          (a (* -1.0d0 *loop-gain*
                (/ transfer-flow (max 1.0d-6 (engine-piston-area e))))))
     (values (* a sx (/ pi h) cy)
-            (+ follow (* (- a) cx (/ pi (* 2.0d0 r)) sy)))))
+            (* (- a) cx (/ pi (* 2.0d0 r)) sy))))
 
 ;;; --------------------------------------------------------------------
 ;;; Advection, and the sources that feed it
@@ -302,6 +312,53 @@ The order matters and is the order the engine does them in.  What is
          ;; past its own neighbourhood and the loop turns to mush
          (dxm (/ (- (charge-field-x1 f) (charge-field-x0 f)) nx)))
     (declare (type fixnum nx ny))
+    ;; ---- follow the piston, exactly
+    ;;
+    ;; The gas between the crown and the head occupies a column whose
+    ;; length the crank sets, and when the piston descends that column
+    ;; stretches.  Leaving that to the advection below does not work and
+    ;; cannot be made to: the trace-back is limited to one cell per call
+    ;; so the loop does not turn to mush, while this field is stepped once
+    ;; per *frame* — and a frame at 60 Hz covers about two revolutions at
+    ;; 7000 rpm, over which the piston sweeps the bore twice.  Measured at
+    ;; mid-expansion the gas ended 22.6 mm above the crown with 64% of the
+    ;; cylinder empty below it, which on screen is a slab of hot gas
+    ;; hanging under the head with clear air beneath.
+    ;;
+    ;; So it is done as a remap rather than as a velocity.  Each cell asks
+    ;; where its gas was when the column had its previous length, which is
+    ;; exact for any step size and costs one pass.  This is what LAST-CROWN
+    ;; has been recording since M4 — it was written every step and never
+    ;; read, which is why the column never followed anything.
+    (let* ((top (chamber-height e))
+           (c0 (charge-field-last-crown f))
+           (h0 (- top c0))
+           (h1 (- top crown)))
+      (when (and (> h0 1.0d-6) (> h1 1.0d-6)
+                 (> (abs (- h1 h0)) 1.0d-9))
+        (let ((ratio (/ h0 h1)))
+          (dotimes (j ny)
+            (dotimes (i nx)
+              (let ((k (+ i (* j nx))))
+                (if (= (cell-region f i j) +region-cylinder+)
+                    ;; ξ is the fraction of the way down from the head, so
+                    ;; the head end stays put and the crown end travels
+                    ;; with the crown — which is what a column pinned at
+                    ;; one end and dragged at the other does.
+                    (let ((py (- top (* ratio (- top (cf-cell-y f j))))))
+                      (setf (aref fr2 k) (%sample f fr (cf-cell-x f i) py)
+                            (aref bu2 k) (%sample f bu (cf-cell-x f i) py)
+                            (aref tp2 k) (%sample f tp (cf-cell-x f i) py)))
+                    (setf (aref fr2 k) (aref fr k)
+                          (aref bu2 k) (aref bu k)
+                          (aref tp2 k) (aref tp k))))))
+          (rotatef (charge-field-fresh f) (charge-field-fresh2 f))
+          (rotatef (charge-field-burned f) (charge-field-burned2 f))
+          (rotatef (charge-field-temp f) (charge-field-temp2 f))
+          (setf fr (charge-field-fresh f) bu (charge-field-burned f)
+                tp (charge-field-temp f)
+                fr2 (charge-field-fresh2 f) bu2 (charge-field-burned2 f)
+                tp2 (charge-field-temp2 f)))))
     ;; ---- advect
     (dotimes (j ny)
       (dotimes (i nx)
@@ -333,9 +390,14 @@ The order matters and is the order the engine does them in.  What is
              ;; outside the engine gets solved — it is enough to show the
              ;; charge going somewhere rather than ceasing to exist at the
              ;; liner.
-             (let ((px (- x (* 14.0d0 dt))))
-               (setf (aref fr2 k) (* 0.90d0 (%sample f fr px y))
-                     (aref bu2 k) (* 0.90d0 (%sample f bu px y))
+             ;; Per second, like the 14 m/s beside it — a bare per-step
+             ;; factor thins the duct once a frame however much time a
+             ;; frame stands for, so the duct would empty at one rate in
+             ;; slow motion and another at speed.
+             (let ((px (- x (* 14.0d0 dt)))
+                   (keep (expt *duct-survival* dt)))
+               (setf (aref fr2 k) (* keep (%sample f fr px y))
+                     (aref bu2 k) (* keep (%sample f bu px y))
                      (aref tp2 k) (%sample f tp px y))))
             (t (setf (aref fr2 k) 0.0d0 (aref bu2 k) 0.0d0
                      (aref tp2 k) 293.0d0))))))

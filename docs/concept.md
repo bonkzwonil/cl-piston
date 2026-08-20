@@ -856,6 +856,19 @@ temperature; it does not have a left side and a right side. What the renderer
 does is tell a spatially plausible story that is driven, everywhere, by
 quantities the model does compute.
 
+**The column follows the piston by a remap, not by a velocity.** The gas
+between crown and head occupies a column whose length the crank sets, and when
+the piston descends it stretches. Written as a velocity term the motion has to
+survive the advection's one-cell-per-call limiter, and at one step per frame it
+does not: at 60 Hz and 7000 rpm a frame covers two revolutions, so the piston
+sweeps the bore twice while the gas may move one cell. Measured at
+mid-expansion the charge stopped 22.6 mm above the crown with 64% of the
+cylinder empty beneath. Each cell asking where its gas was when the column had
+its previous length is exact at any step size and costs one pass — and the
+requirement is *step-size independence* rather than a small gap, because a
+picture that depends on the rate it was drawn at shows something the model did
+not say, and pausing freezes the discrepancy.
+
 A coarse scalar field over the cylinder and crankcase carries burned fraction
 and temperature. It is advected each frame along a **fixed loop-scavenge flow
 template** — the Schnürle pattern, up the back wall, across under the head,
@@ -1142,7 +1155,7 @@ Every quantity injected into the fluid comes from the engine model of §3:
 | Mass flux | the exhaust port mass flow of §3.7, this step |
 | Jet velocity | that flow through the outlet area — choked during blowdown |
 | Temperature | the cylinder gas temperature as it leaves |
-| Smoke density | the **unburned** fraction leaving — short-circuited fresh charge (§3.8) plus the oil in the fuel — **gated on there being a fire at all** |
+| Smoke density | the soot **loading** of the leaving gas: the unburned fraction (§3.8) plus the oil in the fuel, **gated on there being a fire at all** |
 
 Four things fall out of that table for free, and they are the four things
 that make the plume worth simulating:
@@ -1186,6 +1199,37 @@ labouring engine has a lazier, denser, lower plume than one on song.
 order of 5–7 g/s of gas. Over a few seconds that is a room's worth of plume,
 and the domain is sized so that this is what happens rather than something
 that has to be arranged.
+
+*And it has to do all four of those at any time compression.* The air is
+advanced in **fixed increments of simulated time with the remainder carried**,
+not by the frame interval scaled by the speed. Semi-Lagrangian advection is
+stable at any step and accurate only while a parcel stays near its own
+neighbourhood, which a jet never does: at a sixtieth of a second and a 4.8 mm
+cell, a 24 m/s bulk flow traces back eighty cells, so cells across the domain
+sample the few near the mouth and copy them. That does not blur the plume, it
+manufactures it — from an identical injected mass the field held **twenty-five
+times more smoke at 1× than the same two seconds of simulated time held at
+0.15×**, which is an engine that appears to stop smoking as soon as you slow it
+down to look at it. Resolving the jet honestly is about a hundred and seventy
+sub-steps a frame and is not on offer; a picture that does not depend on the
+rate of the clock is, and is what §2's determinism means here.
+
+Two things buy it. The smoke is injected as a **concentration** rather than as
+an amount per second — a soot loading is a property of the gas and not of how
+long anyone watches it — so how much reaches the air comes out of the jet's own
+volume flow instead of out of the step size. And the step is short against a
+**revolution** rather than against a second, so that the source is bounded by
+the exhaust port rather than smeared across it: below 1× that is affordable and
+is exactly when the individual puffs become visible, and at 1× a frame already
+spans a whole exhaust event, so there is nothing there to resolve.
+
+The same distinction catches the dissipation, which was written per *step* and
+belongs per *second*: everything else in the solver scales with the step, so a
+per-frame decay shrinks what comes out without shrinking what goes in, and the
+plume starves in slow motion.
+
+The same applies to §5.4's charge field, and for the same reason — see the
+note there on the piston column being remapped rather than advected.
 
 ### 6.4 Rendering it
 
