@@ -52,7 +52,7 @@ The fix records the backend from what opened, not from what loaded.
 
 ### Measuring a frequency needs more than a DFT
 
-§7.7 says the audio is tested by rendering it to a file and looking at the
+[§7.7](concept.md#77-sound-is-testable-headless-and-it-is-tested-that-way) says the audio is tested by rendering it to a file and looking at the
 spectrum. Writing the first such test turned up two problems with the naive
 version, both of which will matter far more at M5 than they do for a 440 Hz
 sine.
@@ -65,14 +65,14 @@ And an unwindowed frame leaks: a tone that does not sit exactly on a bin smears
 across the whole spectrum, and the peak ends up somewhere the tone is not.
 
 So the analysis grew a Hann window and a parabolic fit across the peak's three
-log-magnitudes. That machinery is not M0's convenience; it is what §7.7's later
+log-magnitudes. That machinery is not M0's convenience; it is what [§7.7](concept.md#77-sound-is-testable-headless-and-it-is-tested-that-way)'s later
 assertions need in order to mean anything, and it was much cheaper to discover
 now, with a signal whose right answer is known exactly, than at M5 with an
 engine note nobody has heard before.
 
 ### CFFI resolves foreign symbols at call time, which is what makes silence free
 
-§7.5 promises that a machine with no audio server still runs and that callers
+[§7.5](concept.md#75-getting-it-out--pulseaudio-alsa-behind-it) promises that a machine with no audio server still runs and that callers
 never branch on whether sound exists. That rests on being able to *load*
 `cl-piston/audio` where there is no `libpulse` and no `libasound` at all —
 otherwise the system fails to build in exactly the environment it claims to
@@ -90,8 +90,8 @@ Worth knowing before writing a CI job that depends on it.
 
 `render/smoke.lisp` is a sketch that gets deleted at M2, so it would have been
 reasonable to place the piston by hand. It is not: the crank angle goes into
-§3.2's closed form and the shader receives a position it did not compute. That
-is §2.1's boundary — model computes, shader draws — exercised on the first day,
+[§3.2](concept.md#32-kinematics--the-crank-slider)'s closed form and the shader receives a position it did not compute. That
+is [§2.1](concept.md#21-the-picture-is-generated-from-the-model)'s boundary — model computes, shader draws — exercised on the first day,
 before there is anything at stake.
 
 It also became a test rather than a comment. Two crank angles must produce two
@@ -141,13 +141,13 @@ Nobody looks twice at green. That is the whole argument.
 
 This is the substantive change M1 made to the design.
 
-§3.4 specified fixed steps in **crank angle**, and the reasoning was sound: the
+[§3.4](concept.md#34-thermodynamics--filling-and-emptying) specified fixed steps in **crank angle**, and the reasoning was sound: the
 stiff part of the problem is the pressure rise near TDC, which is stiff *in
 crank angle* and stays exactly as stiff at 1000 rpm as at 8000, so a step
 chosen once is right everywhere. That argument is about the thermodynamics and
 survives intact.
 
-The dynamics cannot be integrated that way. Rewriting §3.9's equation of motion
+The dynamics cannot be integrated that way. Rewriting [§3.9](concept.md#39-dynamics--angle-dependent-inertia-and-why-the-flywheel-earns-its-keep)'s equation of motion
 with θ as the independent variable gives
 
 ```
@@ -167,10 +167,10 @@ dt = min( dt_max , Δθ_max / ω )
 ```
 
 Whenever the engine is turning, this is crank-angle stepping in all but name —
-the same Δθ per step, and §3.4's stiffness argument unchanged. When it is not
+the same Δθ per step, and [§3.4](concept.md#34-thermodynamics--filling-and-emptying)'s stiffness argument unchanged. When it is not
 turning, `dt_max` takes over and nothing divides by anything.
 
-The consolation is that it made §7.4 **simpler**. The audio floor had been
+The consolation is that it made [§7.4](concept.md#74-sample-rate--the-coupling-nobody-expects) **simpler**. The audio floor had been
 planned as an rpm-dependent bound on Δθ, because a crank-angle stepper's sample
 rate in time is proportional to engine speed. In the new formulation the floor
 is just `dt_max = 1/96000 s` — the other half of an expression that was going
@@ -178,13 +178,13 @@ to be there anyway. At 7000 rpm the crank-angle bound governs and the engine is
 oversampled for audio regardless; at idle `dt_max` governs and guarantees the
 rate.
 
-§3.4, §4.3 and §7.4 are updated.
+[§3.4](concept.md#34-thermodynamics--filling-and-emptying), [§4.3](concept.md#43-the-clock) and [§7.4](concept.md#74-sample-rate--the-coupling-nobody-expects) are updated.
 
 ### A stiction guard swallowed the friction it was meant to sit beside
 
 The friction model is `τ₀ + c₁·|ω| + c₂·ω²` opposing motion, with a stiction
 branch below 10⁻⁴ rad/s so a breakaway torque holds the crank still instead of
-letting it creep. §3.11 needs that: "kick it gently and it never reaches
+letting it creep. [§3.11](concept.md#311-starting-idling-stalling--the-loop-the-whole-thing-hangs-on) needs that: "kick it gently and it never reaches
 ignition speed" should be a result of the model, not a special case in the
 interaction.
 
@@ -204,7 +204,7 @@ because it is the only kind of test that can tell nearly-right from right.
 
 ### The energy test was checked for teeth, by breaking the physics on purpose
 
-§3.9's equation of motion carries a term that is easy to leave out:
+[§3.9](concept.md#39-dynamics--angle-dependent-inertia-and-why-the-flywheel-earns-its-keep)'s equation of motion carries a term that is easy to leave out:
 
 ```
 J(θ)·ω̇ + ½·(dJ/dθ)·ω² = τ
@@ -227,7 +227,7 @@ hoped, and it cost one throwaway run.
 
 ### The numbers the parameter block produces
 
-Port *heights* are primary and timings are derived (§2.1). What comes out:
+Port *heights* are primary and timings are derived ([§2.1](concept.md#21-the-picture-is-generated-from-the-model)). What comes out:
 
 ```
 displacement 49.26 cm³    CR trapped 7.50 : geometric 11.75  (ratio 1.567)
@@ -235,9 +235,9 @@ exhaust  94.9° / 265.1°    transfer 119.9° / 240.1°    inlet 290.1° / 69.9�
 blowdown 25.0°             mean piston speed 9.15 m/s at 7000 rpm
 ```
 
-Every one is within a fifth of a degree, or a hundredth, of what §3.1 predicted
+Every one is within a fifth of a degree, or a hundredth, of what [§3.1](concept.md#31-geometry-and-the-scale-it-sets) predicted
 from heights rounded to a tenth of a millimetre. The 1.567 is the "about 1.6"
-§3.1 claims for the gap between the two compression ratios — the number that
+[§3.1](concept.md#31-geometry-and-the-scale-it-sets) claims for the gap between the two compression ratios — the number that
 says the trapped ratio really is being measured from exhaust closure and not
 silently over the full stroke.
 
@@ -292,7 +292,7 @@ a crack.
 
 ### The inlet window was drawn a window-height too low, and the timing was fine
 
-§3.3 derives port timing from a crown descent, and that arithmetic was right.
+[§3.3](concept.md#33-port-timing-is-not-a-schedule-it-is-an-area) derives port timing from a crown descent, and that arithmetic was right.
 But a crown port and a skirt port are uncovered from opposite ends: the crown
 uncovers the exhaust *downward* from the window's top edge, while the skirt
 uncovers the inlet *upward* from its bottom edge, because the skirt occupies
@@ -308,20 +308,20 @@ that is supposed to be uncovering it.
 Which is now a test, and the identity it states is the interesting part: at the
 inlet's threshold descent, the skirt's lower edge and the window's bottom edge
 must be *the same height*, because they are the same edge of the same piece of
-metal approached from two directions. That is the sort of claim §2.1 is made
+metal approached from two directions. That is the sort of claim [§2.1](concept.md#21-the-picture-is-generated-from-the-model) is made
 of, and stating it is the only defence against a drawing that quietly disagrees
 with the model it was generated from.
 
 ### The section cap that was planned is not the section cap that was built
 
-§5.3 specified a stencil pass to fill the cut face. What is there is back-face
+[§5.3](concept.md#53-the-cutaway) specified a stencil pass to fill the cut face. What is there is back-face
 culling turned off and the fragment shader flipping the normal: once the front
 of a part is clipped away, what remains is the inside of its far wall, and
 shading *that* as cut material gets most of the way for a fraction of the
 machinery. On nested cylinders — which is what an engine is — the far wall is
 very nearly where a flat cap would be.
 
-The honest difference is written into §5.3 rather than left implied.
+The honest difference is written into [§5.3](concept.md#53-the-cutaway) rather than left implied.
 
 What was **not** anticipated is a legibility problem that only exists once a
 section exists. In a cutaway, most of what you can see is cut. Shading cut
@@ -404,7 +404,7 @@ The marks are computed in **object space**, which is the part that would be
 easy to get wrong: a pattern keyed to world position would paint itself onto
 the scene and leave the wheel looking motionless while the marks slid over it.
 
-Filed under things the design could not have predicted. Nothing in §5.2 was
+Filed under things the design could not have predicted. Nothing in [§5.2](concept.md#52-the-parts-are-generated-not-modelled) was
 wrong; it simply did not occur to anyone that the part chosen to demonstrate
 rotation was the one part incapable of showing it.
 
@@ -447,7 +447,7 @@ command with nobody to inherit from, so it makes its own.
 
 Getting that split wrong twice — once in the gallery, once in a test — produced
 the same symptom both times: `glCheckFramebufferStatus` returning literally
-zero. Which is the libGL trap of §5.8 wearing a different hat, and it is worth
+zero. Which is the libGL trap of [§5.8](concept.md#58-headless-and-the-libgl-trap) wearing a different hat, and it is worth
 recognising on sight: **a GL call that answers zero where it should answer an
 enum is almost always "there is no current context", not "the thing you asked
 about is broken."**
@@ -500,7 +500,7 @@ already emptied.
 
 ### Normalising against the wrong reference inflated every burn duration
 
-§3.5 makes burn duration scale as `(m_ref / m_trapped)^n`, so a lightly-loaded
+[§3.5](concept.md#35-ignition-and-combustion) makes burn duration scale as `(m_ref / m_trapped)^n`, so a lightly-loaded
 engine burns slowly. `m_ref` was a cylinder-full of ambient air.
 
 A two-stroke never traps a cylinder-full. Its charging efficiency is about
@@ -528,7 +528,7 @@ gas to blow down, so the cylinder never reached a pressure that would drive
 much out of the exhaust port, and the scavenging model was being asked to
 distribute almost nothing. Once the burn completed, the same untouched
 parameters produced TE 0.59, SE 0.89 and a residual of 0.11 — all inside
-§3.12's bands.
+[§3.12](concept.md#312-the-acceptance-list--what-must-be-true-without-a-picture)'s bands.
 
 **Two wrong-looking subsystems, one cause.** The temptation to fit parameters
 until the symptom goes away is exactly what would have hidden the real bug and
@@ -558,12 +558,12 @@ is exactly the milestone that fixes it. Recorded here so that nobody later
 
 ### The loudest thing in an engine note is not its fundamental
 
-M0 built `dominant-frequency` — a windowed spectrum, peak-picked — and §7.7's
+M0 built `dominant-frequency` — a windowed spectrum, peak-picked — and [§7.7](concept.md#77-sound-is-testable-headless-and-it-is-tested-that-way)'s
 plan was to assert that the fundamental sits at rpm/60. Pointed at the engine
 it reported 561 Hz for an idle and 1066 Hz at full throttle, where the firing
 rates were 37 Hz and 200 Hz.
 
-Nothing was broken. Those numbers are the **modal body** (§7.3) ringing at 372,
+Nothing was broken. Those numbers are the **modal body** ([§7.3](concept.md#73-the-body-as-a-set-of-resonators)) ringing at 372,
 610 and 915 Hz, excited by an exhaust that is a sharply pulsed source with a
 long harmonic series. The loudest partial in an engine note is generally
 several hundred hertz above its speed, which is exactly why an engine sounds
@@ -571,7 +571,7 @@ like an engine rather than like a low tone.
 
 So there are two measurements, and the distinction is now explicit in the code:
 `dominant-frequency` finds the loudest partial, `fundamental-frequency` finds
-the *period* by normalised autocorrelation. §7.7's assertion is about the
+the *period* by normalised autocorrelation. [§7.7](concept.md#77-sound-is-testable-headless-and-it-is-tested-that-way)'s assertion is about the
 period, so it uses the second.
 
 ### The octave error, and the case where halving is the right answer
@@ -597,7 +597,7 @@ correctly read half.
 
 ### A one-pole anti-alias filter is not a filter
 
-§7.4 said the decimation low-pass "is not optional" and left it at that. A
+[§7.4](concept.md#74-sample-rate--the-coupling-nobody-expects) said the decimation low-pass "is not optional" and left it at that. A
 single one-pole at 15 kHz is six decibels per octave, which from 15 kHz to 24
 kHz is about three and a half decibels — near enough to nothing.
 
@@ -615,7 +615,7 @@ the numbers that were used to choose.
 
 The engine has no power band yet (M9), so it accelerates away from any speed it
 is asked to hold, and a recording whose pitch is sliding has a spectrum that
-means nothing. Hence a proportional governor on §8.2's load control — a
+means nothing. Hence a proportional governor on [§8.2](concept.md#82-the-controls)'s load control — a
 dynamometer, which is a real instrument.
 
 It could only brake. Asked to record a *motored* engine at 7000 rpm it could do
@@ -656,7 +656,7 @@ By asking whether a number could possibly be right.
 
 M5 made the engine audible and immediately made a problem visible: the
 simulation ran at **0.32× real time** at 6000 rpm, and audio only works near
-real time (§7.6). Four fixes, in the order the profiler asked for them.
+real time ([§7.6](concept.md#76-threading-and-what-happens-in-slow-motion)). Four fixes, in the order the profiler asked for them.
 
 ### Forty per cent of the runtime was recomputing a constant
 
@@ -691,7 +691,7 @@ declaring outputs speeds up everyone who calls it.**
 
 ### The design had specified the optimisation three milestones earlier
 
-§3.3 says, and has said since the concept was written, that a port's open area
+[§3.3](concept.md#33-port-timing-is-not-a-schedule-it-is-an-area) says, and has said since the concept was written, that a port's open area
 "depends on nothing that changes, so it is computed once at startup and the
 flow solver just indexes it". `make-port-table` was written at M1 and tested at
 M1. Nothing ever used it: `port-area` computed the crank-slider and a pair of
@@ -740,7 +740,7 @@ still 54 mm², and 54 mm² fills a 50 cm³ crankcase without trying — so a
 fifth-open throttle made 2.89 N·m against a fully-open 3.55.
 
 A real engine does not restrict flow at the port. It restricts it at the
-carburettor, whose bore for this class is 12 to 15 mm. §5.9 had deferred the
+carburettor, whose bore for this class is 12 to 15 mm. [§5.9](concept.md#59-what-it-is-made-of-and-what-is-not-on-it-yet) had deferred the
 carburettor as a *part* — metering, atomisation, float bowl, none of which the
 model needs — and in deferring the part had also, without noticing, deferred
 the hole. A bore is not metering.
@@ -750,7 +750,7 @@ the 20% throttle balance from 9500 rpm to about 6300.
 
 ### An engine with nothing to drive has nothing to do but accelerate
 
-§8.2's load control is a brake: constant torque, which is what a dynamometer
+[§8.2](concept.md#82-the-controls)'s load control is a brake: constant torque, which is what a dynamometer
 applies and the right model for one. It is the wrong model for what an engine
 is usually attached to.
 
@@ -791,7 +791,7 @@ five thousand crank-slider evaluations per step.
 
 Caching the mask once per step is the obvious fix. The less obvious one was
 that the field was being stepped **once per simulation step** rather than once
-per frame — §5.4 has said "advected each frame" since the concept was written,
+per frame — [§5.4](concept.md#54-the-gas--the-beautiful-part-and-the-honest-caveat) has said "advected each frame" since the concept was written,
 and it means it: 200 kHz of physics against 60 Hz of picture. The first test
 run simply never finished.
 
@@ -816,15 +816,15 @@ on what you ask it.** The rate was safe. The fraction was not.
 ### The picture showed perfect scavenging, which the model does not claim
 
 With the loop template running, no fresh charge ever reached the exhaust port.
-The picture showed textbook displacement scavenging — and §3.8 was
+The picture showed textbook displacement scavenging — and [§3.8](concept.md#38-scavenging--the-two-strokes-whole-problem-in-three-numbers) was
 simultaneously reporting a trapping efficiency of 0.59, which is to say that
 two fifths of everything delivered goes straight out of the pipe.
 
 The picture and the model had parted company, which is precisely the failure
-§5.4 exists to prevent, and the renormalisation could not catch it: totals were
+[§5.4](concept.md#54-the-gas--the-beautiful-part-and-the-honest-caveat) exists to prevent, and the renormalisation could not catch it: totals were
 right, arrangement was wrong.
 
-The fix follows §5.4's own rule — the model owns the physics, the field
+The fix follows [§5.4](concept.md#54-the-gas--the-beautiful-part-and-the-honest-caveat)'s own rule — the model owns the physics, the field
 distributes it. `σ` of the incoming charge is injected on its way across to the
 exhaust rather than at the transfer, so the ribbon is *placed* rather than
 hoped for. Which is the honest way round: a template is not a solver, and
@@ -868,12 +868,12 @@ The charge was drawn inside the cylinder and then simply ceased to exist at the
 bore wall — nothing was ever seen to *leave*. The exhaust window and a little
 of the stub beyond it now carry gas, which makes the blowdown pulse and the
 short-circuit ribbon visibly go somewhere. Two details mattered: the duct is
-excluded from §5.4's renormalisation, because what is in it has already left
+excluded from [§5.4](concept.md#54-the-gas--the-beautiful-part-and-the-honest-caveat)'s renormalisation, because what is in it has already left
 the cylinder and adding it back would count it twice; and it is normalised
 against its own peak, because it holds about two per cent of what the cylinder
 does and on a shared scale it was still invisible after being added.
 
-That is still not the plume. §6 is what puts gas in the air outside the engine,
+That is still not the plume. [§6](concept.md#6-the-exhaust-plume--a-real-fluid-not-a-particle-trick) is what puts gas in the air outside the engine,
 and it is M6.
 
 And the key legend was stacked under the telemetry panel, which together are
@@ -1149,7 +1149,7 @@ than finishing the job.
 
 ### The shortcut that was not second-order
 
-§6.1 specified a staggered MAC grid — each velocity component on the face it
+[§6.1](concept.md#61-the-solver) specified a staggered MAC grid — each velocity component on the face it
 crosses — and the first implementation put all three at the cell centre
 instead. The reasoning was ordinary: collocated is simpler, three fields share
 one texture and one index, and the difference between the two is second-order
@@ -1278,7 +1278,7 @@ that would have cost five minutes and saved the milestone.
 With the source fixed, the plume piled against the downstream face of the
 domain and stood there as a flat vertical slab — the one shape no plume has.
 
-§6.2 says the domain edges are open. The Jacobi and projection kernels
+[§6.2](concept.md#62-boundaries-and-why-the-plume-curls-around-the-fins) says the domain edges are open. The Jacobi and projection kernels
 implemented that faithfully: pressure outside the domain is zero, which is
 the boundary condition for an outlet. The divergence kernel, twenty lines
 above them, returned `0.0` for any face on the boundary — which is a wall.
@@ -1322,7 +1322,7 @@ default.
 
 ### Half the frames had no exhaust in them
 
-The last of them is not a bug in the fluid at all. §6.3's whole claim is that
+The last of them is not a bug in the fluid at all. [§6.3](concept.md#63-the-coupling--where-the-honesty-is)'s whole claim is that
 the source is the engine rather than a timer, and the acceptance criterion is
 that the plume pulses once per revolution. It was being sampled once per
 frame.
@@ -1337,7 +1337,7 @@ makes this kind of error survive review. It is an unbiased estimator of a
 quantity that no single frame is allowed to get wrong.
 
 `RUN-ENGINE!` already chooses substeps small enough to resolve the pressure
-rise at TDC, and already exposes them through `:ON-STEP`, which §7.4's sound
+rise at TDC, and already exposes them through `:ON-STEP`, which [§7.4](concept.md#74-sample-rate--the-coupling-nobody-expects)'s sound
 uses for the same reason. Accumulating the exhaust flux over those substeps
 and handing the fluid the frame's *average* costs nothing and fixes it: zero
 silent frames at 7000 rpm.
@@ -1410,7 +1410,7 @@ ten seconds of opening the window.
 
 The throttle moved in ninths, which is the right size for choosing a working
 point and far too coarse for finding the edge of one: an idle that holds and
-an idle that dies are less than a ninth apart. So §8.2's slider arrived
+an idle that dies are less than a ninth apart. So [§8.2](concept.md#82-the-controls)'s slider arrived
 early, along with arrow keys worth a percent a press.
 
 The only thing here worth recording is structural. A slider is a *picture*
@@ -1523,14 +1523,14 @@ matters, which is whether the same simulated seconds give the same picture.
 
 ### A gigabyte a second of garbage, from two arithmetic functions
 
-§4.4 says the integrator does not cons. It was consing **16 MB a frame** —
+[§4.4](concept.md#44-state-and-why-it-is-small) says the integrator does not cons. It was consing **16 MB a frame** —
 about a gigabyte a second at 60 Hz — and the profiler is the only reason
 anybody found out.
 
 The wall-clock breakdown said the engine was 56% of a frame and the plume 28%,
 which is roughly what anyone would have guessed. The interesting number was
 somewhere else: allocation per frame, 16.2 MB, against a documented claim of
-none. Per substep that is 9.8 KB, and at §7.4's 96 kHz floor there are about
+none. Per substep that is 9.8 KB, and at [§7.4](concept.md#74-sample-rate--the-coupling-nobody-expects)'s 96 kHz floor there are about
 sixteen hundred substeps in a frame.
 
 The cause is one of SBCL's genuinely invisible traps. `(sqrt x)` on a
@@ -1545,7 +1545,7 @@ the crank-slider evaluates constantly — was enough to box the whole of
 None of these radicands or bases can be negative. They are pressure ratios,
 absolute temperatures, areas, masses, and a rod longer than its crank throw.
 Saying so — `(the (double-float 0.0d0) …)` at four `sqrt` sites, and a `POWD`
-helper for the nine `expt` calls in §3.5, §3.6 and §3.7 — took the numbers
+helper for the nine `expt` calls in [§3.5](concept.md#35-ignition-and-combustion), [§3.6](concept.md#36-heat-transfer--woschni) and [§3.7](concept.md#37-flow-through-the-ports--one-function-no-special-cases) — took the numbers
 from:
 
 |  | before | after |
@@ -1570,7 +1570,7 @@ all in a loop documented as allocation-free".
 
 The second is what the profile said about the rest. Sound is the single
 largest cost in the program: the 96 kHz step floor takes the engine from
-3.5 ms a frame to 6.6. That is not an oversight to be fixed — §7.4 explains
+3.5 ms a frame to 6.6. That is not an oversight to be fixed — [§7.4](concept.md#74-sample-rate--the-coupling-nobody-expects) explains
 that stepping at 48 kHz folds port-opening transients down into a whistle that
 tracks engine speed and *sounds like an engine*, which is the dangerous kind
 of wrong — but it is worth knowing that half the simulation budget is spent

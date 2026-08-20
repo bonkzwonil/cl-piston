@@ -48,7 +48,7 @@ at TDC, and neither is a recording. You see what leaves the pipe, too — the
 plume is a solved velocity field that pulses once per revolution because the
 port opens once per revolution.
 
-**The design is [`docs/concept.md`](docs/concept.md)** — §1–§12, including the
+**The design is [`docs/concept.md`](docs/concept.md)** — [§1](docs/concept.md#1-what-this-is-and-what-it-is-not)–[§12](docs/concept.md#12-sources), including the
 physics with its equations, the milestones with their acceptance criteria, and
 an explicit list of which numbers are not yet sourced.
 
@@ -74,7 +74,7 @@ models that have been in the literature for decades, each doing one job:
 | **Crank-slider kinematics** | Closed form with rod obliquity, and an equation of motion whose effective inertia depends on crank angle, because the piston is accelerated and decelerated twice per revolution. |
 
 Full citations, with what each contributes and an explicit list of what is
-**not** sourced, are in [§12 of the design document](docs/concept.md).
+**not** sourced, are in [§12 of the design document](docs/concept.md#12-sources).
 
 The models this project deliberately does *not* use yet: no CFD, no chemical
 kinetics, no quasi-1D gas dynamics in the exhaust. The last of those is M9,
@@ -128,7 +128,7 @@ you get the machine's arithmetic at the machine's speed.
 ### The part this project actually measured
 
 The interesting thing is that the tower and the performance are the same
-feature seen from two sides, and §6's profile is the evidence.
+feature seen from two sides, and [§6](docs/concept.md#6-the-exhaust-plume--a-real-fluid-not-a-particle-trick)'s profile is the evidence.
 
 Because `(sqrt x)` on a double **might** return a complex, SBCL derives its
 type as `(or double-float (complex double-float))`. That union propagates
@@ -175,7 +175,7 @@ written rather than depended upon, pinned by identities.
 **M1 — kinematics and dynamics. ✅ done.** The engine exists as numbers.
 `engine/params` is the one block everything derives from; `engine/geom` turns
 it into piston positions, cylinder and crankcase volumes and port *areas*; and
-`engine/cycle` integrates §3.9's equation of motion, in which the effective
+`engine/cycle` integrates [§3.9](docs/concept.md#39-dynamics--angle-dependent-inertia-and-why-the-flywheel-earns-its-keep)'s equation of motion, in which the effective
 inertia depends on crank angle because the piston is being accelerated and
 decelerated twice per revolution. No combustion, no GL, no sound.
 
@@ -218,13 +218,13 @@ window driven by the same `draw-engine` the headless gallery uses.
 
 That is the frame the milestone exists for. The crown is level with the top
 edge of the exhaust window because the *same number* put both of them there —
-§3.1's port height feeds the flow solver and the mesh builder alike. A wrong
+[§3.1](docs/concept.md#31-geometry-and-the-scale-it-sets)'s port height feeds the flow solver and the mesh builder alike. A wrong
 port height is obvious here and nearly invisible in a table, which is why the
 renderer comes before the thermodynamics.
 
 There is no combustion yet, so the engine only turns while you drive it: hold
 the up arrow and watch it spin up, let go and watch the flywheel carry it down
-against §3.9's friction.
+against [§3.9](docs/concept.md#39-dynamics--angle-dependent-inertia-and-why-the-flywheel-earns-its-keep)'s friction.
 
 ![The live window: a telemetry panel and the key legend over the sectioned engine](docs/images/16-live.jpg)
 
@@ -234,7 +234,7 @@ read from the model on the spot rather than accumulated by the window; a HUD
 with its own running totals would be a second, quieter simulation able to
 disagree with the first. In the frame above the crank is at 120° after top
 dead centre, the exhaust is 64% open and the transfer has just cracked at 1%:
-that gap is the blowdown window of §3.1, as a readout.
+that gap is the blowdown window of [§3.1](docs/concept.md#31-geometry-and-the-scale-it-sets), as a readout.
 
 Verified on this machine:
 
@@ -243,14 +243,14 @@ Verified on this machine:
 | core suite | 4330 checks, no GPU and no sound card |
 | audio suite | 37 checks, no sound card opened |
 | render suite | 65 checks on **both** backends — GL 4.5.0 NVIDIA 580.159.04 / RTX 3070, and GL 4.5 core Mesa 26.0.2 llvmpipe in software — nothing skipped on either |
-| `make gallery` | six frames, four at port events derived from §3.1 |
+| `make gallery` | six frames, four at port events derived from [§3.1](docs/concept.md#31-geometry-and-the-scale-it-sets) |
 
 **M3 — it fires. ✅ done.** Two open control volumes, compressible flow through
 every port, spark ignition off the flywheel magneto, Wiebe heat release,
 Woschni heat transfer and Benson–Brandham scavenging. Checked headless, with no
 picture involved.
 
-At wide open throttle it settles on numbers that sit inside the bands §3.12
+At wide open throttle it settles on numbers that sit inside the bands [§3.12](docs/concept.md#312-the-acceptance-list--what-must-be-true-without-a-picture)
 asks for:
 
 ```
@@ -383,7 +383,7 @@ model on the step being drawn:
 
 | injected | comes from |
 |---|---|
-| mass flux | the exhaust port mass flow of §3.7 |
+| mass flux | the exhaust port mass flow of [§3.7](docs/concept.md#37-flow-through-the-ports--one-function-no-special-cases) |
 | jet velocity | that flow through the stub bore |
 | temperature | the cylinder gas as it leaves |
 | smoke | the unburned fraction going with it, plus the oil in the fuel |
@@ -395,9 +395,9 @@ the charge burns to 2470 K; it cracks at 95° and blows down at **227 m/s** and
 then the flow falls to 30 m/s, the gas cools to 560 K, and the smoke rises
 twentyfold, because what leaves now is fresh charge that crossed the cylinder
 without being trapped. **The blue haze of a two-stroke is the short-circuit
-loss**, and here it arrives as a consequence rather than as an effect. §5.4
+loss**, and here it arrives as a consequence rather than as an effect. [§5.4](docs/concept.md#54-the-gas--the-beautiful-part-and-the-honest-caveat)
 shows that same charge going straight out of the port inside the cylinder;
-§6 shows where it ends up.
+[§6](docs/concept.md#6-the-exhaust-plume--a-real-fluid-not-a-particle-trick) shows where it ends up.
 
 `p` turns it off, which is the easiest way to believe it.
 
