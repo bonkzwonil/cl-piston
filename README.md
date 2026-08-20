@@ -172,7 +172,15 @@ picture cannot show a size the simulation is not running.
 **And you can drive them.** `make live ENGINE=125` opens the window on the
 125, and nothing about the window is specific to the 50: the meshes, the
 section plane, the charge field and the plume's domain are all derived from
-whatever engine it is handed. The one thing that does not scale is the load —
+whatever engine it is handed.
+
+In the window they all look the same size, though — the camera frames each
+engine from that engine's own dimensions, so a 25 and a 125 fill the viewport
+identically and nothing on screen tells you which. Hence `b`, which puts a
+banana next to it for scale. It's 18 cm — `*banana-length*` is 0.180 m, a
+supermarket banana. It does not scale with the engine, which is the entire
+point of it, and it sits on the side of the crankcase the section plane
+keeps, so it is still there when you cut the engine open. The one thing that does not scale is the load —
 the `L` key's four settings are absolute torque constants fitted to the 50, so
 on the 125 even the heaviest of them is a light one, and it will rev out
 happily.

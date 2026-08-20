@@ -56,6 +56,7 @@ uniform vec3 u_albedo;
 uniform float u_rough;   // 0 mirror, 1 matte
 uniform float u_metal;
 uniform float u_cast;    // 0 machined, 1 sand-cast
+uniform float u_freckle; // 0 for everything that is not a banana
 uniform float u_mark;    // 0 plain, > 0 = timing marks on the rim
 uniform sampler2D u_ao;
 uniform vec2 u_viewport;
@@ -144,6 +145,28 @@ void main() {
             float sector = floor((a + 3.14159265) / (6.2831853 / 12.0));
             albedo0 = mix(albedo0, albedo0 * 0.45, mod(sector, 2.0) * 0.85);
             if (sector == 0.0) albedo0 = mix(u_albedo, vec3(0.92, 0.72, 0.28), 0.80);
+        }
+    }
+
+    // ---- freckles -------------------------------------------------
+    //
+    // Brown speckle for the scale reference, faded out by the same
+    // footprint rule as the cast grain below and for the same reason: a
+    // spot pattern finer than a pixel is not a spot pattern, it is
+    // static.  Threshold rather than mixed, so they read as spots with
+    // edges instead of as a stain.
+    if (u_freckle > 0.0) {
+        const float FRECKLE_FREQ = 520.0;
+        float ffoot = max(max(fwidth(v_object.x), fwidth(v_object.y)),
+                          fwidth(v_object.z));
+        float ffade = clamp(1.0 - ffoot * FRECKLE_FREQ * 2.2, 0.0, 1.0);
+        if (ffade > 0.001) {
+            float sp = vnoise(v_object * FRECKLE_FREQ);
+            // A high threshold on smooth value noise picks isolated peaks;
+            // a low one picks whole connected regions, which is speckle
+            // turning into camouflage.
+            float spot = smoothstep(0.70, 0.80, sp) * ffade * u_freckle;
+            albedo0 = mix(albedo0, vec3(0.26, 0.15, 0.06), spot * 0.85);
         }
     }
 

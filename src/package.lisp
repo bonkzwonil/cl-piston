@@ -133,7 +133,7 @@
    #:make-mesh-builder #:mb-vertex #:mb-tri #:mb-quad #:mb-finish
    #:mb-lathe #:mb-box #:mb-cylinder-z #:mb-ported-tube
    #:make-barrel-mesh #:make-head-mesh #:make-piston-mesh #:make-rod-mesh
-   #:make-crank-mesh #:make-flywheel-mesh #:make-crankcase-mesh
+   #:make-crank-mesh #:make-flywheel-mesh #:make-banana-mesh #:make-crankcase-mesh
    #:make-plug-mesh #:make-exhaust-stub-mesh #:make-carburettor-mesh
    #:make-throttle-slide-mesh #:make-magneto-mesh
    #:exhaust-stub-centre #:carburettor-centre #:throttle-slide-matrix
@@ -175,7 +175,7 @@
    #:draw-throttle-slider
    #:state-combustion-activity #:engine-state-last-burn-mass
    #:*combustion-activity-charge*
-   #:render-animation #:render-engine-family #:*animation-frames*
+   #:*show-banana* #:visible-parts #:render-animation #:render-engine-family #:*animation-frames*
    #:fluid-advance #:*fluid-step* #:*fluid-max-steps-per-frame*
    #:fluid-inject-exhaust #:exhaust-jet #:exhaust-mouth
    #:exhaust-flux #:make-exhaust-flux #:exhaust-flux-reset

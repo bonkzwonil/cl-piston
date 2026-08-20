@@ -737,3 +737,93 @@ point at the thing that is the reason a gentle kick fails."
                    (+ z0 0.006d0) (- z1 0.006d0) (* 0.62d0 mr)
                    :segments segments)
     (mb-finish mb :magneto)))
+
+;;; --------------------------------------------------------------------
+;;; A banana, for scale
+;;; --------------------------------------------------------------------
+;;;
+;;; Not a joke at the reader's expense — it is doing a job no number on
+;;; the HUD can.  The camera of §5.1 frames each engine from that engine's
+;;; own dimensions, so a 25 cc single and a 125 fill the viewport
+;;; identically and nothing on screen says which one you are looking at.
+;;; A familiar object of fixed size is the cheapest possible fix, and the
+;;; internet settled on which object a long time ago.
+;;;
+;;; 180 mm long, which is a real one.  It does not scale with anything;
+;;; that is the entire point of it.
+
+(defparameter *banana-length* 0.180d0
+  "Metres, tip to tip along the curve.  A supermarket banana.")
+
+(defparameter *banana-thickness* 0.019d0
+  "Maximum cross-section radius, metres.")
+
+(defun make-banana-mesh (e &key (segments 44) (ring 14))
+  "A banana, swept along an arc, placed beside E.
+
+Built in world coordinates and drawn with the identity matrix, because
+unlike every other part here it does not move with the crank and has no
+business having a matrix function."
+  (declare (type engine e))
+  (let* ((mb (make-mesh-builder))
+         (sweep 1.25d0)                            ; radians of bend
+         (rc (/ *banana-length* sweep))            ; arc radius
+         ;; Beside the engine and below it, clear of the flywheel, on the
+         ;; side the camera opens on.  Derived from the engine so that a
+         ;; bigger one does not have a banana inside its crankcase.
+         (ox 0.0d0)
+         (oy (- (+ (engine-web-radius e) 0.014d0)))
+         ;; **Negative** z, which is the side the section keeps.  The clip
+         ;; distance is `section - z`, so everything at positive z is what
+         ;; a cutaway removes — and a scale reference that disappears the
+         ;; moment you open the engine up is no use at all.
+         (oz (- (+ (engine-flywheel-radius e) 0.055d0)))
+         (rows '()))
+    (flet ((radius (u)
+             ;; Fat in the middle, tapering both ends, with the last
+             ;; tenth left as a stalk.
+             (if (< u 0.92d0)
+                 (max 0.0015d0
+                      (* *banana-thickness*
+                         (expt (sin (* pi (/ u 0.92d0))) 0.55d0)))
+                 0.0035d0)))
+      (dotimes (i (1+ segments))
+        (let* ((u (/ (float i 1.0d0) segments))
+               (a (* (- u 0.5d0) sweep))
+               (ca (cos a)) (sa (sin a))
+               ;; centre line of the sweep
+               (px (+ ox (* rc sa)))
+               (py (+ oy (* rc (- (cos (* 0.5d0 sweep)) ca)) *banana-thickness*))
+               (pz oz)
+               ;; The frame.  The tangent is (cos a, sin a, 0), so the
+               ;; in-plane normal is (-sin a, cos a, 0) and *not*
+               ;; (sin a, cos a, 0) — which is not perpendicular to it at
+               ;; all, and sweeping a circle along a frame that is not
+               ;; orthogonal shears every cross-section into an ellipse
+               ;; that grows with the bend.  The first version did that
+               ;; and produced a canoe.
+               (nx (- sa)) (ny ca)
+               (r (radius u))
+               (row '()))
+          (dotimes (j ring)
+            (let* ((th (* 2.0d0 pi (/ (float j 1.0d0) ring)))
+                   (ct (cos th)) (st (sin th))
+                   ;; radial direction = ct*(in-plane normal) + st*z
+                   (dx (* ct nx)) (dy (* ct ny)) (dz st))
+              (push (mb-vertex mb (+ px (* r dx)) (+ py (* r dy)) (+ pz (* r dz))
+                               dx dy dz)
+                    row)))
+          (push (nreverse row) rows))))
+    (setf rows (nreverse rows))
+    ;; skin it
+    (loop for (a b) on rows
+          while b
+          do (dotimes (j ring)
+               (let ((j2 (mod (1+ j) ring)))
+                 (mb-quad mb (nth j a) (nth j2 a) (nth j2 b) (nth j b)))))
+    ;; cap the two ends so it is closed
+    (let ((first-row (first rows)) (last-row (car (last rows))))
+      (dotimes (j (- ring 2))
+        (mb-tri mb (nth 0 first-row) (nth (+ j 2) first-row) (nth (+ j 1) first-row))
+        (mb-tri mb (nth 0 last-row) (nth (+ j 1) last-row) (nth (+ j 2) last-row))))
+    (mb-finish mb :banana)))

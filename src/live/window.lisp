@@ -214,6 +214,12 @@ two-stroke and useless to watch.")
       ((#\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7 #\8 #\9)
        (setf *live-throttle* (/ (float (digit-char-p ch) 1.0d0) 9.0d0))
        (format t "~&throttle ~,1f%~%" (* 100 *live-throttle*)))
+      ;; A banana, for scale.  Not a joke at the reader's expense: the
+      ;; camera frames every engine from its own dimensions, so a 25 cc
+      ;; and a 125 fill the window identically.
+      ((#\b #\B) (setf *show-banana* (not *show-banana*))
+                 (format t "~&banana ~:[hidden~;shown~] (~,0f mm)~%"
+                         *show-banana* (* 1000 *banana-length*)))
       ((#\h #\H #\?) (setf *live-help* (not *live-help*)))
       ((#\q #\Q) (glfw:set-window-should-close)))))
 

@@ -443,6 +443,7 @@ Returns (values width height), the same numbers HUD-PANEL-SIZE gives."
     ("L" . "LOAD")
     ("G" . "GAS ON/OFF")
     ("P" . "PLUME ON/OFF")
+    ("B" . "BANANA FOR SCALE")
     ("UP / DOWN" . "KICK / BRAKE")
     ("SPACE" . "PAUSE")
     ("+ / -" . "TIME")

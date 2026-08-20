@@ -24,6 +24,8 @@
   (gloss 0.5f0 :type f32)                ; roughness, 0 mirror to 1 matte
   (metal 1.0f0 :type f32)
   (cast 0.3f0 :type f32)
+  ;; Brown speckle.  Exactly one part has any.
+  (freckle 0.0f0 :type f32)
   ;; Radius at which this part's rim marks reach full scale, metres, or 0
   ;; for a part that carries none.  Only the axisymmetric parts need them
   ;; — see the commentary in the fragment shader.
@@ -56,7 +58,8 @@
   (plume-program 0 :type unsigned-byte))
 
 (defun upload-mesh (m albedo gloss matrix-fn &optional (mark 0.0)
-                                                 (metal 1.0) (cast 0.3))
+                                                 (metal 1.0) (cast 0.3)
+                                                 (freckle 0.0))
   "Put M on the GPU.  Requires a current context."
   (declare (type mesh m))
   (let ((vao (gl:gen-vertex-array))
@@ -86,7 +89,8 @@
                       :count (length idx) :albedo albedo
                       :gloss (float gloss 1.0f0) :matrix-fn matrix-fn
                       :mark (float mark 1.0f0)
-                      :metal (float metal 1.0f0) :cast (float cast 1.0f0))))
+                      :metal (float metal 1.0f0) :cast (float cast 1.0f0)
+                      :freckle (float freckle 1.0f0))))
 
 (defparameter *materials*
   ;;  name             albedo r g b        rough  metal  cast
@@ -101,7 +105,9 @@
     (:exhaust-stub     0.46 0.44 0.42      0.58   1.00   0.45)
     (:carburettor      0.52 0.51 0.48      0.52   1.00   0.60)
     (:throttle-slide   0.78 0.79 0.82      0.10   1.00   0.00)
-    (:magneto          0.26 0.25 0.27      0.74   0.20   0.55))
+    (:magneto          0.26 0.25 0.27      0.74   0.20   0.55)
+    ;; Not metal, and the only thing here that never was.
+    (:banana           0.86 0.72 0.20      0.62   0.00   0.15))
   "Albedo, roughness, metalness and *cast fraction* per part.
 
 Still one entry per part rather than a texture, and that is the right
@@ -275,10 +281,14 @@ check next rather than at the one that caused it."
                            (list (make-carburettor-mesh e) #'static-matrix 0.0)
                            (list (make-throttle-slide-mesh e)
                                  #'throttle-slide-matrix 0.0)
-                           (list (make-magneto-mesh e) #'static-matrix 0.0))
+                           (list (make-magneto-mesh e) #'static-matrix 0.0)
+                           ;; The scale reference, off unless asked for.
+                           (list (make-banana-mesh e) #'static-matrix 0.0))
                 collect (multiple-value-bind (albedo rough metal cast)
                             (%material (mesh-name mesh))
-                          (upload-mesh mesh albedo rough fn mark metal cast))))
+                          (upload-mesh mesh albedo rough fn mark metal cast
+                                       (if (eq (mesh-name mesh) :banana)
+                                           1.0 0.0)))))
     s))
 
 (defun destroy-scene (s)
@@ -318,6 +328,24 @@ check next rather than at the one that caused it."
     (when (>= loc 0)
       (gl:uniformf loc (v3x v) (v3y v) (v3z v)))))
 
+(defparameter *show-banana* nil
+  "Whether to draw the scale reference of MAKE-BANANA-MESH.
+
+Off by default, because it is not part of the engine.  On when you want
+to know how big the thing you are looking at actually is — the camera
+frames every engine from its own dimensions, so a 25 cc and a 125 fill
+the viewport identically and nothing else on screen tells you which.")
+
+(defun visible-parts (s)
+  "The parts to draw this frame.
+
+DESTROY-SCENE deliberately does not go through here: a part that is not
+being drawn still has buffers to free."
+  (declare (type scene s))
+  (if *show-banana*
+      (scene-parts s)
+      (remove :banana (scene-parts s) :key #'scene-part-name)))
+
 (defun %draw-depth-only (s e theta throttle section viewproj)
   "The prepass.  Same geometry, same camera, same clip plane, no
 fragment work."
@@ -327,7 +355,7 @@ fragment work."
     (let ((loc (gl:get-uniform-location prog "u_section")))
       (when (>= loc 0)
         (gl:uniformf loc 0.0 0.0 1.0 (float (or section 1.0d3) 1.0f0))))
-    (dolist (p (scene-parts s))
+    (dolist (p (visible-parts s))
       (%uniform-matrix prog "u_model"
                        (funcall (scene-part-matrix-fn p) e theta throttle))
       (gl:bind-vertex-array (scene-part-vao p))
@@ -530,7 +558,7 @@ engine.  Everything with z greater than it is discarded (§5.3)."
       (let ((loc (gl:get-uniform-location prog "u_section")))
         (when (>= loc 0)
           (gl:uniformf loc 0.0 0.0 1.0 (float (or section 1.0d3) 1.0f0))))
-      (dolist (p (scene-parts s))
+      (dolist (p (visible-parts s))
         (%uniform-matrix prog "u_model"
                          (funcall (scene-part-matrix-fn p) e theta throttle))
         (%uniform-v3 prog "u_albedo" (scene-part-albedo p))
@@ -540,6 +568,8 @@ engine.  Everything with z greater than it is discarded (§5.3)."
           (when (>= loc 0) (gl:uniformf loc (scene-part-mark p))))
         (let ((loc (gl:get-uniform-location prog "u_metal")))
           (when (>= loc 0) (gl:uniformf loc (scene-part-metal p))))
+        (let ((loc (gl:get-uniform-location prog "u_freckle")))
+          (when (>= loc 0) (gl:uniformf loc (scene-part-freckle p))))
         (let ((loc (gl:get-uniform-location prog "u_cast")))
           (when (>= loc 0) (gl:uniformf loc (scene-part-cast p))))
         (gl:bind-vertex-array (scene-part-vao p))
