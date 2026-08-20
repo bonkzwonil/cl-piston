@@ -92,6 +92,68 @@ table the animation reads; it is where the crown is relative to the port
 window, computed once from bore, stroke and port heights, and used by *both*
 the mesh builder and the flow solver.
 
+## Why Common Lisp
+
+Because a simulation is arithmetic, and Common Lisp is the language where
+arithmetic behaves the way it does on paper until you ask it not to.
+
+```lisp
+(sqrt -1)      => #C(0.0 1.0)      ; a complex number, not NaN and not a crash
+(/ 1 3)        => 1/3              ; exact, not 0 and not 0.333…
+(+ 1/10 2/10)  => 3/10             ; exactly three tenths
+(expt 2 200)   => 1606938044258990275541962092341162602522202993782792835301376
+```
+
+No imports, no `BigInteger`, no `decimal` module, no wrapper type. Integers do
+not silently wrap at 64 bits; ratios stay exact; a real square root of a
+negative number is a complex number, because that is what it is.
+
+**What this is not** is freedom from floating-point error, and it is worth
+saying plainly because the claim is often overstated. `(+ 0.1d0 0.2d0)` is
+`0.30000000000000004d0` here exactly as it is in C, Java and JavaScript — a
+double is an IEEE 754 double everywhere. What the tower gives you is the
+*choice*: reach for rationals and the answer is exact, reach for doubles and
+you get the machine's arithmetic at the machine's speed.
+
+### The part this project actually measured
+
+The interesting thing is that the tower and the performance are the same
+feature seen from two sides, and §6's profile is the evidence.
+
+Because `(sqrt x)` on a double **might** return a complex, SBCL derives its
+type as `(or double-float (complex double-float))`. That union propagates
+into every expression built on the result: the arithmetic downstream becomes
+generic, and each intermediate is boxed on the heap. One `sqrt` in the
+crank-slider — √(l² − r²sin²θ) — was enough to box the whole of `PIN-HEIGHT`,
+and the engine was allocating 16 MB a frame.
+
+The rod is longer than the crank throw, so that radicand cannot be negative.
+Saying so, in four declarations and one helper, gave back:
+
+| | before | after |
+|---|---|---|
+| allocation per frame | 16.2 MB | 12.3 MB |
+| `PIN-HEIGHT` | boxed | 0 bytes |
+| whole frame | 11.92 ms | 11.04 ms |
+
+with the state after twenty thousand steps **identical to the last printed
+digit**. The declarations changed no arithmetic; they told the compiler which
+part of the tower this program lives in, and it emitted the same float
+instructions a C compiler would.
+
+That order — correct by default, fast by declaration — is the right way round
+for a simulation. You get the physics right while the numbers still behave
+like numbers, and then narrow the domain where the profiler says it matters,
+without rewriting anything in another language. Julia, for one, chose the
+opposite trade deliberately: `sqrt(-1)` is an error there, and you must write
+`sqrt(complex(-1))`, so that a function's return type never depends on a
+value. That buys type stability up front and costs you the mathematics.
+Neither choice is wrong. But when the thing being built is an engine whose
+correctness is judged by numbers rather than by pictures, being able to reach
+for exact rationals in a test, complex roots in a derivation, and declared
+doubles in the inner loop — in one language, without a rewrite between them —
+is worth a great deal.
+
 ## Where it is
 
 **M0 — the stack stands up. ✅ done.** Six ASDF systems with the numeric core
