@@ -108,6 +108,16 @@ No imports, no `BigInteger`, no `decimal` module, no wrapper type. Integers do
 not silently wrap at 64 bits; ratios stay exact; a real square root of a
 negative number is a complex number, because that is what it is.
 
+That arrangement has a name — the **numeric tower**. The types are stacked,
+each contained in the one above, `integer ⊂ rational ⊂ real ⊂ complex`, and
+an operation *climbs* when its answer will not fit where it started: `2^100`
+outgrows a machine word and becomes a bignum, `3/4` is not an integer and
+becomes a ratio, `√-4` has no real value and becomes a complex. The
+hierarchy is not the point — plenty of languages have a `Number` class. The
+point is what happens at the edge of a type: conventional arithmetic stays
+put and returns a wrong answer, wrapping `2^100` to garbage and truncating
+`3/4` to zero. This climbs and returns the right one.
+
 **What this is not** is freedom from floating-point error, and it is worth
 saying plainly because the claim is often overstated. `(+ 0.1d0 0.2d0)` is
 `0.30000000000000004d0` here exactly as it is in C, Java and JavaScript — a
