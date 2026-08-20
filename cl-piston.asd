@@ -14,9 +14,11 @@
   ;; and both release workflows refuse a tag that disagrees with it — so
   ;; this line is the one place it is written down.  See docs/shipping.md.
   ;;
-  ;; 0.6.0: M0-M5 and M4.1 done, M6 the plume next.  Pre-1.0 because §9's
-  ;; milestone list is not finished, not because anything here is unsound.
-  :version "0.6.0"
+  ;; 0.7.0: M0-M6 and M4.1 done — the exhaust plume is in, and with it the
+  ;; §8.2 throttle as a control rather than a set of presets.  M7's
+  ;; instruments are next.  Pre-1.0 because §9's milestone list is not
+  ;; finished, not because anything here is unsound.
+  :version "0.7.0"
   :depends-on ()                        ; the core stays dependency-free
   :serial t
   :pathname "src"
