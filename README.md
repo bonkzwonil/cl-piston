@@ -160,8 +160,10 @@ same scavenging model:
 </p>
 
 One camera for all three, so the difference on the page is the difference in
-the engines. The meshes are built from the block the physics reads, so this
-picture cannot show a size the simulation is not running.
+the engines — and a banana in each, because one camera makes them comparable
+with *each other* without saying how big any of them is. The meshes are built
+from the block the physics reads, so this picture cannot show a size the
+simulation is not running.
 
 | | displacement | settles at | IMEP | power | delivery ratio |
 |---|---|---|---|---|---|
@@ -176,9 +178,9 @@ whatever engine it is handed.
 
 In the window they all look the same size, though — the camera frames each
 engine from that engine's own dimensions, so a 25 and a 125 fill the viewport
-identically and nothing on screen tells you which. Hence `b`, which puts a
-banana next to it for scale. It's 18 cm — `*banana-length*` is 0.180 m, a
-supermarket banana. It does not scale with the engine, which is the entire
+identically and nothing on screen tells you which. Hence `b`, which puts the same
+banana next to it as the pictures above. It's 18 cm — `*banana-length*` is
+0.180 m, a supermarket banana. It does not scale with the engine, which is the entire
 point of it, and it sits on the side of the crankcase the section plane
 keeps, so it is still there when you cut the engine open. The one thing that does not scale is the load —
 the `L` key's four settings are absolute torque constants fitted to the 50, so

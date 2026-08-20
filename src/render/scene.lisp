@@ -850,14 +850,20 @@ stays small.")
 
 (defun render-engine-family (&key (directory *gallery-directory*)
                                   (width 460) (height 560))
-  "The three engines of EXAMPLE-ENGINES, drawn at one scale.
+  "The three engines of EXAMPLE-ENGINES, drawn at one scale, with a banana.
 
 One camera, sized for the largest and used for all of them, so that the
 difference on the page is the difference in the engines and not a
 difference in framing.  The meshes are generated from the same parameter
 block the physics reads, so this picture cannot show a size the
-simulation is not running."
-  (with-headless-gl (c :width width :height height)
+simulation is not running.
+
+The banana is forced on here, whatever the live window's toggle happens
+to be set to.  One camera makes the engines comparable *with each other*;
+it does not say how big any of them is, and these three pictures are the
+one place in the documentation where that is the whole question."
+  (let ((*show-banana* t))
+   (with-headless-gl (c :width width :height height)
     c
     (unless (getf (gl-info) :version)
       (error "GL reports no version string — the libGL trap (§5.8)."))
@@ -877,7 +883,7 @@ simulation is not running."
                                     :width width :height height
                                     :section 0.0d0 :camera cam)
             (format t "~&~a  ~a, ~,1f cc~%" (namestring path) label
-                    (* 1d6 (engine-swept-volume engine))))))))
+                    (* 1d6 (engine-swept-volume engine)))))))))
   (values))
 
 (defun render-animation (&key (engine *engine*) (width 480) (height 380)
