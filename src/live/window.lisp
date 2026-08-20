@@ -92,15 +92,48 @@ what every slider anyone has ever used does.")
 (defvar *live-last-y* 0.0d0)
 
 (defparameter *live-drive-torque* 2.5d0
-  "N·m applied while the up arrow is held.
+  "N·m applied while the up arrow is held, *for a 50 cc engine*.
 
 Comfortably above the breakaway friction of §3.1, so the engine starts
 turning at once, and well below what would spin a 50 cc crank to
 implausible speed — it settles around where windage balances it, which is
 the point: the speed it reaches is a *result* of the friction model
-rather than a number typed in.")
+rather than a number typed in.
 
-(defparameter *live-brake-torque* 1.5d0)
+Scaled per engine by SCALED-TORQUE; see there for why.")
+
+(defparameter *live-brake-torque* 1.5d0
+  "N·m applied while the down arrow is held, for a 50 cc engine.  Scaled
+the same way as the kick, or the brake would be a hand on the flywheel of
+a small engine and a feather on a large one.")
+
+(defparameter *torque-reference-displacement*
+  (engine-swept-volume (make-engine))
+  "The displacement the two torque constants above were fitted to.
+
+Derived from the default engine rather than written down, so that
+changing that engine cannot leave this behind.")
+
+(defun scaled-torque (base e)
+  "BASE, fitted at *TORQUE-REFERENCE-DISPLACEMENT*, scaled for E.
+
+By **displacement**, and the choice is not arbitrary — the first two
+guesses were both wrong.  A fixed torque leaves the 125 unable to start
+at all: held for three seconds it never fires once, because 2.5 N·m
+cannot push a 54 mm bore through compression.  Scaling by *flywheel
+inertia* fixes the 125 and breaks the 25 in the same way, since a small
+engine's inertia falls faster than its friction does.
+
+What a kick actually has to overcome is the compression stroke, and that
+is a volume.  Scaled by swept volume all three start with much the same
+effort: the 25 fires after 0.40 s of holding the key, the 50 after 0.48,
+the 125 after 0.31.
+
+This is a stand-in.  §8.1's real answer is dragging the flywheel and
+letting go, where how hard you pulled is something you did rather than a
+number scaled for you, and that arrives with M8."
+  (declare (type engine e))
+  (* base (/ (engine-swept-volume e) *torque-reference-displacement*)))
 
 (defparameter *live-fan-loads*
   '((:none    0.0d0     "free — it will rev until friction stops it")
@@ -380,9 +413,13 @@ program."
                            (list :throttle *live-throttle*
                                  :ignition *live-ignition*
                                  :applied (if *live-drive*
-                                              *live-drive-torque* 0.0d0)
+                                              (scaled-torque
+                                               *live-drive-torque* engine)
+                                              0.0d0)
                                  :load (if *live-brake*
-                                           *live-brake-torque* 0.0d0)
+                                           (scaled-torque
+                                            *live-brake-torque* engine)
+                                           0.0d0)
                                  :fan (second (assoc *live-fan*
                                                      *live-fan-loads*)))
                            ;; Two consumers of the substeps, and both for
