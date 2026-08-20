@@ -495,11 +495,25 @@ round leaves it in, and a field with sources in it grows."
   (%fluid-clear-scalar f (fluid-press f))
   (let ((prog (fluid-p-jacobi f)))
     (%fluid-uniforms f prog dt)
+    ;; Everything that does not change is set once.
+    ;;
+    ;; GL:GET-UNIFORM-LOCATION is a *name* lookup — it builds a foreign
+    ;; string and asks the driver to find it in the program's symbol
+    ;; table — and the sweep loop was doing two per iteration to re-learn
+    ;; numbers that had not moved.  The sampler *values* do not change
+    ;; either: only the texture bound to a unit ping-pongs, not which
+    ;; unit the shader reads.  The divergence field is fixed for the
+    ;; whole solve, so its binding is invariant too.
+    ;;
+    ;; Measured at nothing on this driver, which evidently caches the
+    ;; lookup; kept because what is left inside the loop is then the
+    ;; pressure texture, the output image and the dispatch, which is the
+    ;; entire content of a Jacobi sweep and nothing else.
+    (gl:uniformi (gl:get-uniform-location prog "u_press") 0)
+    (gl:uniformi (gl:get-uniform-location prog "u_diverg") 1)
+    (%bind-in 1 (fluid-diverg f))
     (dotimes (i iterations)
       (%bind-in 0 (fluid-press f))
-      (gl:uniformi (gl:get-uniform-location prog "u_press") 0)
-      (%bind-in 1 (fluid-diverg f))
-      (gl:uniformi (gl:get-uniform-location prog "u_diverg") 1)
       (%bind-out 0 (fluid-press2 f) :r16f)
       (%fluid-dispatch f)
       (%swap (fluid-press f) (fluid-press2 f))))
