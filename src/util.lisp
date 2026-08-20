@@ -67,6 +67,25 @@ code and `(* x x)` on a long expression reads badly."
   (declare (type f64 x lo hi))
   (max lo (min hi x)))
 
+(declaim (inline powd))
+(defun powd (base power)
+  "BASE raised to POWER, for a base that cannot be negative.
+
+A performance helper, and the reason is worth stating because it is
+invisible and it is everywhere.  SBCL derives `(expt x y)` on two doubles
+as `(or double-float (complex double-float))` — a negative base with a
+fractional exponent really does give a complex — and the same for
+`(sqrt x)`.  That union type then propagates into every expression built
+on the result, so the arithmetic downstream goes generic and each
+intermediate is boxed on the heap.
+
+None of the exponentials in §3 can have a negative base: they are
+pressure ratios, absolute temperatures, areas and masses.  Saying so once
+here is worth about a fifth of the engine's allocation, which at §7.4's
+96 kHz step rate was running to megabytes a frame."
+  (declare (type (double-float 0.0d0) base) (type f64 power))
+  (the f64 (expt base power)))
+
 (defun lerpd (a b tt)
   (declare (type f64 a b tt))
   (+ a (* tt (- b a))))

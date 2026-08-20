@@ -381,8 +381,15 @@ calculation would be a plausible noise rather than this engine's."
          (a-port (port-area e p-in theta))
          (a-in (if (or (<= a-carb 0.0d0) (<= a-port 0.0d0))
                    0.0d0
-                   (/ 1.0d0 (sqrt (+ (/ 1.0d0 (* a-carb a-carb))
-                                     (/ 1.0d0 (* a-port a-port)))))))
+                   ;; Non-negative by the guard above: both areas are
+                   ;; positive here, so the sum of their reciprocal
+                   ;; squares is too.  Declared for the same reason as
+                   ;; the radicands in §3.7's orifice equation — an
+                   ;; underived `sqrt` boxes everything downstream.
+                   (/ 1.0d0
+                      (sqrt (the (double-float 0.0d0)
+                                 (+ (/ 1.0d0 (* a-carb a-carb))
+                                    (/ 1.0d0 (* a-port a-port))))))))
          (p-amb (engine-ambient-pressure e))
          (t-amb (engine-ambient-temperature e))
          (p-exh (engine-exhaust-pressure e)))
@@ -511,7 +518,7 @@ calculation would be a plausible noise rather than this engine's."
                    ;; isentropically to here
                    (if (> (engine-state-ref-v s) 0.0d0)
                        (* (engine-state-ref-p s)
-                          (expt (/ (engine-state-ref-v s) vc) 1.32d0))
+                          (powd (/ (engine-state-ref-v s) vc) 1.32d0))
                        pc)
                    (engine-state-ref-p s) (engine-state-ref-v s)
                    (engine-state-ref-t s)

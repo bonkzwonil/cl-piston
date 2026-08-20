@@ -62,10 +62,20 @@
 
 (declaim (inline %root))
 (defun %root (e theta)
-  "√(l² − r²sin²θ), which appears in every one of these."
+  "√(l² − r²sin²θ), which appears in every one of these.
+
+The radicand is declared non-negative, and that is a performance fix
+rather than a style note.  SBCL derives the type of `(sqrt x)` on a
+double as `(or double-float (complex double-float))`, because a negative
+argument would give a complex result — and that union propagates into
+every expression built on it, turning the crank-slider's arithmetic
+generic and boxing each intermediate.  The rod is longer than the crank
+throw, so l² − r²sin²θ cannot be negative for any θ; saying so removes
+the complex branch and with it the boxing."
   (declare (type engine e) (type f64 theta))
   (let ((rs (* (engine-crank-radius e) (sin theta))))
-    (sqrt (- (* (engine-rod e) (engine-rod e)) (* rs rs)))))
+    (sqrt (the (double-float 0.0d0)
+               (- (* (engine-rod e) (engine-rod e)) (* rs rs))))))
 
 (defun pin-height (e theta)
   "Distance from crank axis to piston pin, metres."

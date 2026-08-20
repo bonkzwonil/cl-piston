@@ -766,6 +766,17 @@ recorded step-by-step into a ring buffer for the instruments of §5.7 at no
 cost, a state can be snapshotted and restored for free, and there is no
 allocation anywhere in the integrator.
 
+That last clause is a claim about the *compiler*, not only about the code, and
+it needs measuring rather than asserting. It was false for a long time and by
+a wide margin: 16 MB a frame, about a gigabyte a second. SBCL derives
+`(sqrt x)` and `(expt x y)` on doubles as `(or double-float
+(complex double-float))` — a negative argument really would give a complex —
+and that union propagates into everything built on the result, so the
+arithmetic goes generic and every intermediate is boxed. None of §3's
+radicands or bases can be negative; declaring so took a quarter of the
+allocation and seven per cent of the frame, and left the physics identical to
+the last printed digit. `make profile` is what says whether it is still true.
+
 The renderer's charge field (§5.4) is *not* part of this. It is a display
 quantity, driven by the model, and nothing in the physics reads it. Keeping
 that boundary sharp is what stops the picture from quietly becoming an input

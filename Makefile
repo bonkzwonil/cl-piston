@@ -184,6 +184,20 @@ live:
 	  --eval "(pist:live-demo)" \
 	  --quit'
 
+## profile — where a frame goes.
+##
+## Two measurements: wall clock around each stage of the live loop, which
+## is the one that includes the GPU and therefore the one that decides
+## what is worth optimising; and sb-sprof over the whole loop, which says
+## which *Lisp* functions the CPU time went to and is blind to the GPU.
+##
+## Overridable, because the answer depends on all of them:
+##   make profile FRAMES=600 RPM=7000 QUALITY=fine
+##   make profile SOUND=0            without §7.4's 96 kHz step floor
+##   make profile WIDTH=1920 HEIGHT=1080
+profile:
+	$(GPU) $(SBCL) --non-interactive --load scripts/profile.lisp
+
 ## gif — the README's teaser: one revolution of a running engine in slow
 ## motion, from the model like every other picture here.  Sampled at equal
 ## crank angles rather than equal times, so the power stroke does not

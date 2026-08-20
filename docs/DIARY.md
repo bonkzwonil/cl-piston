@@ -1520,3 +1520,59 @@ per-frame decay looks like a thin day, a per-step amount looks like a thick
 one, and a source on the wrong clock looks like an engine with a slightly
 erratic exhaust. None was visible as *wrong* without asking the question that
 matters, which is whether the same simulated seconds give the same picture.
+
+### A gigabyte a second of garbage, from two arithmetic functions
+
+§4.4 says the integrator does not cons. It was consing **16 MB a frame** —
+about a gigabyte a second at 60 Hz — and the profiler is the only reason
+anybody found out.
+
+The wall-clock breakdown said the engine was 56% of a frame and the plume 28%,
+which is roughly what anyone would have guessed. The interesting number was
+somewhere else: allocation per frame, 16.2 MB, against a documented claim of
+none. Per substep that is 9.8 KB, and at §7.4's 96 kHz floor there are about
+sixteen hundred substeps in a frame.
+
+The cause is one of SBCL's genuinely invisible traps. `(sqrt x)` on a
+double-float derives the type `(or double-float (complex double-float))`,
+because a negative argument really would give a complex result — and the same
+for `(expt x y)`. That union then propagates into every expression built on
+the result: the arithmetic downstream goes generic, and each intermediate
+double is boxed on the heap. One `sqrt` in `%ROOT` — √(l² − r²sin²θ), which
+the crank-slider evaluates constantly — was enough to box the whole of
+`PIN-HEIGHT`.
+
+None of these radicands or bases can be negative. They are pressure ratios,
+absolute temperatures, areas, masses, and a rod longer than its crank throw.
+Saying so — `(the (double-float 0.0d0) …)` at four `sqrt` sites, and a `POWD`
+helper for the nine `expt` calls in §3.5, §3.6 and §3.7 — took the numbers
+from:
+
+|  | before | after |
+|---|---|---|
+| allocation per frame | 16.2 MB | 12.3 MB |
+| `%DERIVATIVE` | 1840 B | 1344 B |
+| `PIN-HEIGHT` | boxed | **0 B** |
+| engine, per frame | 6.61 ms | 6.00 ms |
+| whole frame | 11.92 ms | 11.04 ms |
+
+Seven per cent of a frame, and a quarter of the garbage, for declarations that
+change no arithmetic whatsoever. That last part was checked rather than
+assumed: twenty thousand steps at `:fine` produce a state that is *identical
+to the last printed digit* before and after, which is the only acceptable
+result for a change that claims to be about compilation.
+
+Two things worth keeping from this. The first is that a wall-clock profile
+would never have found it — the time was spread thinly across every arithmetic
+operation in the engine, and no single function stood out. It took asking a
+different question: not "where is the time" but "why is there any garbage at
+all in a loop documented as allocation-free".
+
+The second is what the profile said about the rest. Sound is the single
+largest cost in the program: the 96 kHz step floor takes the engine from
+3.5 ms a frame to 6.6. That is not an oversight to be fixed — §7.4 explains
+that stepping at 48 kHz folds port-opening transients down into a whistle that
+tracks engine speed and *sounds like an engine*, which is the dangerous kind
+of wrong — but it is worth knowing that half the simulation budget is spent
+on being audible, and that `make profile SOUND=0` shows what the picture alone
+would cost.

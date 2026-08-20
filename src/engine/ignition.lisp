@@ -82,5 +82,5 @@ just-starting engine fire late and feebly before it clears its throat."
   (declare (type engine e) (type f64 residual density strength reference-density))
   (* (engine-ignition-delay e)
      (+ 1.0d0 (* 1.5d0 (clampd residual 0.0d0 1.0d0)))
-     (expt (/ (max reference-density 1.0d-6) (max density 1.0d-6)) 0.35d0)
+     (powd (/ (max reference-density 1.0d-6) (max density 1.0d-6)) 0.35d0)
      (/ 1.0d0 (max 0.25d0 strength))))

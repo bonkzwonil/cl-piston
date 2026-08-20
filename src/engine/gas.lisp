@@ -103,7 +103,7 @@ by zero: a volume can legitimately be emptied."
   "The downstream/upstream ratio at which the throat goes sonic.  0.528
 for γ = 1.4."
   (declare (type f64 gamma))
-  (expt (/ 2.0d0 (+ gamma 1.0d0)) (/ gamma (- gamma 1.0d0))))
+  (powd (/ 2.0d0 (+ gamma 1.0d0)) (/ gamma (- gamma 1.0d0))))
 
 (defun orifice-mass-flow (area cd p-up t-up p-down r gamma)
   "Compressible flow through AREA, kg/s, from upstream to downstream.
@@ -123,15 +123,26 @@ direction built into it needs a separate case for each of them."
       0.0d0
       (let* ((pr (clampd (/ p-down p-up) 1.0d-6 1.0d0))
              (crit (critical-pressure-ratio gamma))
-             (base (/ (* cd area p-up) (sqrt (* r t-up)))))
+             ;; Every radicand below is declared non-negative, and the
+             ;; guard clause above is what makes it true: R, T_up and γ
+             ;; are all positive there.  Without the declaration SBCL
+             ;; derives `(sqrt x)` on a double as
+             ;; `(or double-float (complex double-float))` — a negative
+             ;; argument would give a complex — and that union spreads
+             ;; through the rest of the expression, making the arithmetic
+             ;; generic and boxing every intermediate.  This is §3.7's
+             ;; orifice equation and runs six times a substep.
+             (base (/ (* cd area p-up)
+                      (sqrt (the (double-float 0.0d0) (* r t-up))))))
         (if (<= pr crit)
-            (* base (sqrt gamma)
-               (expt (/ 2.0d0 (+ gamma 1.0d0))
+            (* base (sqrt (the (double-float 0.0d0) gamma))
+               (powd (/ 2.0d0 (+ gamma 1.0d0))
                      (/ (+ gamma 1.0d0) (* 2.0d0 (- gamma 1.0d0)))))
             (* base
-               (sqrt (/ (* 2.0d0 gamma) (- gamma 1.0d0)))
-               (sqrt (max 0.0d0 (- (expt pr (/ 2.0d0 gamma))
-                                   (expt pr (/ (+ gamma 1.0d0) gamma))))))))))
+               (sqrt (the (double-float 0.0d0)
+                          (/ (* 2.0d0 gamma) (- gamma 1.0d0))))
+               (sqrt (max 0.0d0 (- (powd pr (/ 2.0d0 gamma))
+                                   (powd pr (/ (+ gamma 1.0d0) gamma))))))))))
 
 ;;; --------------------------------------------------------------------
 ;;; Heat release (§3.5)
@@ -154,7 +165,7 @@ S-curve — slow start while the kernel grows, fast middle, slow tail.")
         (t (let ((u (/ (- theta start) duration)))
              (if (>= u 1.5d0)
                  1.0d0
-                 (- 1.0d0 (exp (- (* +wiebe-a+ (expt u (+ +wiebe-m+ 1.0d0)))))))))))
+                 (- 1.0d0 (exp (- (* +wiebe-a+ (powd u (+ +wiebe-m+ 1.0d0)))))))))))
 
 (defun wiebe-rate (theta start duration)
   "dx_b/dθ, per radian — what the first law actually wants.
@@ -167,8 +178,8 @@ S-curve — slow start while the kernel grows, fast middle, slow tail.")
         (if (>= u 1.5d0)
             0.0d0
             (* (/ (* +wiebe-a+ (+ +wiebe-m+ 1.0d0)) duration)
-               (expt u +wiebe-m+)
-               (exp (- (* +wiebe-a+ (expt u (+ +wiebe-m+ 1.0d0))))))))))
+               (powd u +wiebe-m+)
+               (exp (- (* +wiebe-a+ (powd u (+ +wiebe-m+ 1.0d0))))))))))
 
 (defun burn-duration-for (e trapped-mass residual nominal-mass)
   "How long this charge takes to burn, radians (§3.5).
@@ -192,7 +203,7 @@ with nothing in the model obviously wrong."
   (* (engine-burn-duration e)
      (+ 1.0d0 (* (engine-burn-residual-sensitivity e)
                  (clampd residual 0.0d0 1.0d0)))
-     (expt (/ (max nominal-mass 1.0d-9) (max trapped-mass 1.0d-9))
+     (powd (/ (max nominal-mass 1.0d-9) (max trapped-mass 1.0d-9))
            (engine-burn-load-exponent e))))
 
 ;;; --------------------------------------------------------------------
@@ -230,10 +241,10 @@ that looks like a combustion problem."
   (if (or (<= p 0.0d0) (<= temperature 0.0d0))
       0.0d0
       (* 3.26d0
-         (expt bore -0.2d0)
-         (expt (* 1.0d-3 p) 0.8d0)
-         (expt temperature -0.55d0)
-         (expt (max w 1.0d-3) 0.8d0))))
+         (powd bore -0.2d0)
+         (powd (* 1.0d-3 p) 0.8d0)
+         (powd temperature -0.55d0)
+         (powd (max w 1.0d-3) 0.8d0))))
 
 (defun chamber-area (e descent)
   "Wetted area of the cylinder above the crown, m²: head, crown, and as

@@ -12,7 +12,7 @@
    ;; util — types and array constructors
    #:f32 #:f64 #:f32v #:f64v #:u32v #:u16v #:u8v #:s16v #:fixv
    #:mkf32 #:mkf64 #:mku32 #:mku16 #:mku8 #:mks16 #:mkfix
-   #:clampf #:lerpf #:sqf #:clampd #:lerpd #:sqd
+   #:clampf #:lerpf #:sqf #:clampd #:powd #:lerpd #:sqd
 
    ;; math/vec — single-float 3-vectors (§4.2)
    #:vec3 #:v3 #:v3x #:v3y #:v3z
