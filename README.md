@@ -119,11 +119,13 @@ a drawing uses:
 engine except that binding, so a test, a scenario or a comparison just makes
 another and works on it — several at once if it likes.
 
-**Which means engines can be computed.** This is the part that a
-configuration file cannot do: an engine is an ordinary value produced by
-ordinary code, so you can write a loop that builds a hundred of them and runs
-each one. Sweeping the exhaust port up the barrel a millimetre at a time is
-about ten lines, and the answer comes back as data:
+**The point of the parameter block is not that it is tidy.** It is that an
+engine is an ordinary Lisp value produced by ordinary code — so engines can be
+*computed*. A ten-line loop that builds a hundred of them and runs each is a
+design study, and nobody had to add a sweep mode for it.
+
+Sweep the exhaust port up the barrel a millimetre at a time, and the answer
+comes back as data:
 
 ```
   port height   opens     against a light load     against a heavy one
