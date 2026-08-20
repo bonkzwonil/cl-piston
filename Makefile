@@ -178,10 +178,17 @@ sound-gallery:
 ## There is no combustion until M3, so the engine only turns while you
 ## drive it — and the coast-down afterwards is §3.9's friction model with
 ## the flywheel visibly doing its job.
+## ENGINE picks one of EXAMPLE-ENGINES by displacement, so
+##   make live ENGINE=125
+## opens the window on the 125 instead of the 50.  A number rather than a
+## name because it has to survive the shell without quoting.
+ENGINE ?=
+LIVE_ARGS = $(if $(ENGINE),:engine (pist:example-engine $(ENGINE)),)
+
 live:
 	$(WIN) sh -c 'LD_LIBRARY_PATH=$$GUIX_ENVIRONMENT/lib exec $(SBCL) \
 	  --eval "(ql:quickload :cl-piston/live :silent t)" \
-	  --eval "(pist:live-demo)" \
+	  --eval "(pist:live-demo $(LIVE_ARGS))" \
 	  --quit'
 
 ## profile — where a frame goes.

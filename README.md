@@ -169,6 +169,14 @@ picture cannot show a size the simulation is not running.
 | 50 cc | 49.3 cc | 3182 rpm | 4.51 bar | 1.18 kW | 0.71 |
 | 125 cc | 123.7 cc | 3903 rpm | 5.69 bar | 4.58 kW | 0.72 |
 
+**And you can drive them.** `make live ENGINE=125` opens the window on the
+125, and nothing about the window is specific to the 50: the meshes, the
+section plane, the charge field and the plume's domain are all derived from
+whatever engine it is handed. The one thing that does not scale is the load —
+the `L` key's four settings are absolute torque constants fitted to the 50, so
+on the 125 even the heaviest of them is a light one, and it will rev out
+happily.
+
 Each pulls a load of its own size. Ask the 25 to pull the 50's and it fires
 five times, misfires six, and dies — which nothing in the code tests for. The
 fan law is quadratic, a small engine cannot make the torque to hold a big
@@ -547,6 +555,7 @@ make test-all       # core + audio + software renderer
 make smoke          # one headless frame -> out/m2-frame.png
 make gallery        # regenerate docs/images/ from the model
 make live           # the window: orbit, section, drive it by hand
+make live ENGINE=125    # ...on the 125 instead, or 25
 make tone           # synthesise, write out/m0-tone.wav, and play it
 make sound-gallery  # the same, without making a noise
 

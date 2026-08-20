@@ -494,7 +494,13 @@ program."
       (setf *live-scene* nil *live-hud* nil)))
   *live-state*)
 
-(defun live-demo (&key (width 1100) (height 820) rpm throttle muted (sound t))
-  "Open the window on the default engine.  This is what `make live` runs."
-  (run-live :engine *engine* :width width :height height
+(defun live-demo (&key (engine *engine*) (width 1100) (height 820)
+                       rpm throttle muted (sound t))
+  "Open the window.  This is what `make live` runs.
+
+ENGINE defaults to *ENGINE* and takes any engine — EXAMPLE-ENGINE gives
+the other sizes, and everything the window builds is derived from whatever
+it is handed, so a different engine brings its own meshes, its own charge
+field and its own plume domain with it."
+  (run-live :engine engine :width width :height height
             :rpm rpm :throttle throttle :muted muted :sound sound))

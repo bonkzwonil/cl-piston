@@ -490,6 +490,17 @@ too small for their load, which it does."
                            :ports (scale-ports 54.0d0 54.0d0))
               6.0d-5)))
 
+(defun example-engine (cc)
+  "The example engine nearest CC cubic centimetres.
+
+Takes a number rather than a name so that it survives a command line
+without quoting: `make live ENGINE=125`."
+  (let ((target (float cc 1.0d0)))
+    (second (first (sort (copy-list (example-engines)) #'<
+                         :key (lambda (row)
+                                (abs (- (* 1d6 (engine-swept-volume (second row)))
+                                        target))))))))
+
 (defvar *engine* (make-engine)
   "The engine everything works on unless told otherwise.
 

@@ -28,7 +28,7 @@
    #:q-conjugate #:q-rotate-vector
 
    ;; engine/params — §3.1, the one block everything derives from
-   #:engine #:make-engine #:scale-ports #:example-engines #:*engine* #:engine-name
+   #:engine #:make-engine #:scale-ports #:example-engines #:example-engine #:*engine* #:engine-name
    #:engine-bore #:engine-stroke #:engine-rod #:engine-crank-radius
    #:engine-rod-ratio #:engine-piston-area #:engine-swept-volume
    #:engine-clearance-volume #:engine-crankcase-volume
