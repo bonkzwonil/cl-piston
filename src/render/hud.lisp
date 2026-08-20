@@ -434,7 +434,9 @@ Returns (values width height), the same numbers HUD-PANEL-SIZE gives."
     ("RIGHT DRAG" . "PAN")
     ("WHEEL" . "ZOOM")
     :rule
-    ("0 - 9" . "THROTTLE")
+    ("DRAG THE BAR" . "THROTTLE")
+    ("LEFT / RIGHT" . "THROTTLE 1%")
+    ("0 - 9" . "THROTTLE STEPS")
     ("I" . "IGNITION ON/OFF")
     ("M" . "MUTE")
     ("K" . "STEP RESOLUTION")
@@ -535,7 +537,10 @@ simulation that could disagree with the first."
                                       (round (* 100 (/ (engine-state-misfires s)
                                                        cycles))))))
           :rule
-          (cons "THROTTLE" (format nil "~D%" (round (* 100 throttle))))
+          ;; One decimal, because the control is continuous now: rounding
+          ;; to whole percent would show two different settings as the
+          ;; same number and make the fine keys look broken.
+          (cons "THROTTLE" (format nil "~,1F%" (* 100 throttle)))
           (cons "LOAD" (if load-name (string-upcase (string load-name)) "-"))
           (cons "SOUND" (or sound "-"))
           (cons "STEPS" (if quality (string-upcase (string quality)) "-"))
@@ -553,11 +558,63 @@ simulation that could disagree with the first."
                               (t "COASTING")))
           (cons "FPS" (format nil "~D" (round fps))))))
 
+(defparameter *throttle-slider-width* 200.0f0)
+(defparameter *throttle-slider-height* 12.0f0)
+
+(defun throttle-slider-rect (vw vh)
+  "Where the throttle control is, in framebuffer pixels: (values x y w h).
+
+One definition, called both by the code that draws the slider and by the
+code that decides whether the mouse landed on it.  A control whose
+picture and whose hit box are worked out in two places is a control that
+works until somebody moves it, and then goes on looking exactly right
+while responding to clicks an inch away."
+  (values (float (max 330.0 (- vw 250.0)) 1.0f0)
+          (float (- vh 21.0) 1.0f0)
+          *throttle-slider-width*
+          *throttle-slider-height*))
+
+(defun throttle-slider-fraction (vw vh px py &key (pad 10.0))
+  "The throttle (PX PY) selects, or NIL if the pointer is not on the
+slider.  PAD widens the hit box beyond the drawn track, because a 12-pixel
+target is a target most people miss."
+  (multiple-value-bind (x y w h) (throttle-slider-rect vw vh)
+    (when (and (<= (- x pad) px (+ x w pad))
+               (<= (- y pad) py (+ y h pad)))
+      (max 0.0d0 (min 1.0d0 (/ (- (float px 1.0d0) x) (float w 1.0d0)))))))
+
+(defun draw-throttle-slider (h vw vh throttle &key grabbed)
+  "The throttle as something you can take hold of.
+
+Drawn as a track, a fill and a knob rather than as a bare bar: a bar is a
+gauge and reads as output, and this one is an input.  The knob is what
+says so."
+  (declare (type hud h))
+  (multiple-value-bind (x y w hh) (throttle-slider-rect vw vh)
+    (let* ((f (max 0.0f0 (min 1.0f0 (float throttle 1.0f0))))
+           (knob-w 5.0f0)
+           ;; Kept wholly inside the track, so at 0% and 100% the knob is
+           ;; flush with the end rather than hanging off it.
+           (kx (+ x (* f (- w knob-w)))))
+      (hud-text h x (- y 13.0) "THROTTLE" :scale 1.5
+                :r 0.58 :g 0.63 :b 0.70)
+      ;; track, fill, knob
+      (hud-quad h x y w hh 1.0 1.0 1.0 (if grabbed 0.18 0.10))
+      (hud-quad h x y (* w f) hh 0.35 0.72 0.45 0.95)
+      (hud-quad h kx (- y 2.0) knob-w (+ hh 4.0)
+                0.92 0.96 0.94 (if grabbed 1.0 0.85))
+      ;; The number, because a slider you are dragging to a particular
+      ;; value is a slider that has to say what the value is.
+      (hud-text h (+ x w 8.0) (- y 1.0)
+                (format nil "~,1f%" (* 100 f)) :scale 1.5
+                :r 0.92 :g 0.94 :b 0.97))))
+
 (defun draw-engine-hud (h e s vw vh &key (fps 0.0) (speed 1.0) section
                                          paused drive brake (keys t)
                                          (throttle 0.0) (ignition t)
                                          (sound nil) (quality nil)
-                                         (realtime nil) (load-name nil))
+                                         (realtime nil) (load-name nil)
+                                         (throttle-grabbed nil))
   "Both panels, plus the exhaust-opening bar along the bottom."
   (declare (type hud h))
   (let ((theta (engine-state-theta s)))
@@ -589,9 +646,7 @@ simulation that could disagree with the first."
                 :r 0.58 :g 0.63 :b 0.70)
       (hud-bar h 14.0 (- vh 19.0) (min 300.0 (- vw 28.0)) 9.0 frac
                0.86 0.42 0.18))
-    ;; and the throttle, because §8.2's control should be visible even
-    ;; before there is a slide to see moving (§5.9)
-    (let ((x (max 330.0 (- vw 250.0))))
-      (hud-text h x (- vh 32.0) "THROTTLE" :scale 1.5 :r 0.58 :g 0.63 :b 0.70)
-      (hud-bar h x (- vh 19.0) 200.0 9.0 throttle 0.35 0.72 0.45))
+    ;; and the throttle, which is a *control* and not only a readout —
+    ;; see THROTTLE-SLIDER-RECT.
+    (draw-throttle-slider h vw vh throttle :grabbed throttle-grabbed)
     (hud-draw h vw vh)))

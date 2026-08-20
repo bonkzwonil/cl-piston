@@ -1363,3 +1363,72 @@ frames-with-no-exhaust against rpm. The collocated-grid entry above says the
 same thing about the solver; this says it about everything downstream of it.
 Smoke is the part of this program whose correctness the eye is least equipped
 to judge, and it is the part that looks most convincing when wrong.
+
+### The less it burned, the more it smoked
+
+Reported from the window, which is where this one had to come from: smoke
+coming out of the pipe with the engine not running and nothing burning.
+
+The smoke rate was `gain × ṁ × (unburned-fraction + oil)`, and the unburned
+fraction is `1 − burned-fraction`. A cylinder full of the plain air the engine
+starts with contains no combustion products at all, so it scores **1.0 — the
+maximum**. Measured: motored with the spark cut, peak smoke 1087; pumping
+plain air with the throttle shut, 371; running properly, 246. The model was
+monotonic in the wrong direction, all the way down to an engine that had
+never fired being the smokiest thing in the program.
+
+The correction that mattered came from the user and is sharper than the bug
+report: *a bad burn is smokier, but no burn makes no new smoke.* Those are
+two different questions and one number was answering both. How dirty the
+exhaust is, is composition — and the unburned fraction is right about that,
+which is why it stays. Whether there is any smoke at all is a different
+matter entirely, and the physics is that visible two-stroke haze is **oil
+that has been cooked**. Raw mixture pumped through a cold engine leaves as
+vapour: you can smell it and you cannot see it.
+
+So the smoke gained a second factor, from the charge the last cycle's fire
+actually converted — saturated at one for any real burn, zero for a motored
+engine. Motored and air-only both went to exactly zero and a running engine
+was left alone.
+
+Two details were worth more than they looked. `BURN-MASS` is set at the spark
+and holds its value until the next one, so reading it directly would let an
+engine that fired once go on claiming that burn for as long as it coasted; it
+is latched per cycle instead, and the misfire branches now clear it — they
+previously left the last successful ignition's mass sitting there, which
+nothing read, until something did. And the running engine's peak fell from
+246 to 157 when the gate went in, which looked like collateral damage and was
+not: the old 246 was the *startup air* scoring maximum smoke before the
+engine had ever fired. The true running peak had always been 157.
+
+The general shape is the same as the plume bugs above. A quantity that is
+correct across the range you look at can be badly wrong at a limit you never
+visit — and "the engine is not running" is a limit every user visits within
+ten seconds of opening the window.
+
+### A slider is two things that must not disagree
+
+The throttle moved in ninths, which is the right size for choosing a working
+point and far too coarse for finding the edge of one: an idle that holds and
+an idle that dies are less than a ninth apart. So §8.2's slider arrived
+early, along with arrow keys worth a percent a press.
+
+The only thing here worth recording is structural. A slider is a *picture*
+and a *hit box*, and they are the same rectangle. Written as coordinates in
+two files — the HUD drawing it at one place, the mouse handler testing
+another — it stays looking exactly right while responding to clicks an inch
+away, and no test and no crash reports it. So the rectangle comes from one
+function that both call, and there is a round-trip test at four window sizes
+asserting that pointing at the place a given throttle is drawn returns that
+throttle.
+
+That is the same rule as the mesh being generated from the engine parameters,
+applied to the interface: the thing you see and the thing that responds have
+to come from one description, or they will eventually disagree and the
+disagreement will be invisible.
+
+The other trap is real and was avoided rather than discovered: GLFW reports
+the cursor in window coordinates and the HUD is laid out in framebuffer
+pixels. On an ordinary display those are the same number, so a hit test
+written against the raw cursor works perfectly on the machine it was written
+on and misses by the scale factor on every HiDPI screen.

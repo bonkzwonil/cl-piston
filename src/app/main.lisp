@@ -207,7 +207,8 @@ options:
 in the window:
   left-drag         orbit          right-drag    pan
   wheel             zoom           HOME          frame it
-  0-9               throttle       UP / DOWN     kick / brake
+  drag the bar      throttle       LEFT / RIGHT  throttle, 1% a press
+  0-9               throttle steps UP / DOWN     kick / brake
   I                 ignition       L             load
   G                 gas picture    M             mute
   K                 step resolution              SPACE  pause

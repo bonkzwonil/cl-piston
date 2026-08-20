@@ -615,7 +615,24 @@ blowdown and low between pulses, without anything having to say so."
          ;; separately — the same mass §5.4 draws crossing the cylinder.
          (fresh (- 1.0d0 (burned-fraction (state-cyl-fresh s)
                                           (state-cyl-burned s))))
-         (smoke (* *plume-smoke-gain* mdot
+         ;; And the gate: **visible smoke requires a fire.**
+         ;;
+         ;; Without this the two terms above say that the less an engine
+         ;; burns the more it smokes, which taken to its limit is an
+         ;; engine that has never fired at all producing the most smoke of
+         ;; any — and it did: motored with the spark cut, the peak came to
+         ;; 1087 against a running engine's 246, and pumping plain air
+         ;; with the throttle shut still gave 371.
+         ;;
+         ;; A dirtier burn *is* smokier, and FRESH above is right to say
+         ;; so.  But what makes a two-stroke's haze visible is the oil,
+         ;; and oil only becomes an aerosol you can see by being cooked:
+         ;; raw mixture pumped through a cold engine leaves as vapour.  So
+         ;; the composition terms set how dirty the smoke is and this one
+         ;; sets whether there is any, which are different questions and
+         ;; were being answered by the same number.
+         (combustion (state-combustion-activity e s))
+         (smoke (* *plume-smoke-gain* mdot combustion
                    (+ fresh *plume-oil-fraction*))))
     (values speed tg smoke mdot)))
 

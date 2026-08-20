@@ -43,6 +43,18 @@ mutes, and the HUD says so.")
 
 (defvar *live-drive* nil)
 (defvar *live-throttle* 0.25d0)
+
+(defparameter *throttle-nudge* 0.01d0
+  "What one press of a fine-throttle key is worth.
+
+A percent.  The digit keys move in ninths, which is the right size for
+picking a working point and far too coarse for finding the edge of one —
+an idle that holds and an idle that dies are less than a ninth apart.")
+
+(defun %nudge-throttle (delta)
+  (setf *live-throttle*
+        (max 0.0d0 (min 1.0d0 (+ *live-throttle* delta))))
+  (format t "~&throttle ~,1f%~%" (* 100 *live-throttle*)))
 (defvar *live-sound* nil)               ; the recorder
 (defvar *live-audio* nil)               ; the sink and its writer thread
 (defvar *live-muted* nil)
@@ -69,6 +81,12 @@ window that hid that would be lying quietly.")
 (defvar *live-section-z* 0.0d0)
 (defvar *live-help* t)
 (defvar *live-dragging* nil)
+(defvar *live-throttle-dragging* nil
+  "True while the pointer is holding §8.2's throttle slider.
+
+Separate from *LIVE-DRAGGING* so that a drag which began on the slider
+keeps going to the slider even when the pointer wanders off it, which is
+what every slider anyone has ever used does.")
 (defvar *live-panning* nil)
 (defvar *live-last-x* 0.0d0)
 (defvar *live-last-y* 0.0d0)
@@ -162,7 +180,7 @@ two-stroke and useless to watch.")
       ;; control §3.7 actually reads.
       ((#\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7 #\8 #\9)
        (setf *live-throttle* (/ (float (digit-char-p ch) 1.0d0) 9.0d0))
-       (format t "~&throttle ~,0f%~%" (* 100 *live-throttle*)))
+       (format t "~&throttle ~,1f%~%" (* 100 *live-throttle*)))
       ((#\h #\H #\?) (setf *live-help* (not *live-help*)))
       ((#\q #\Q) (glfw:set-window-should-close)))))
 
@@ -174,6 +192,13 @@ two-stroke and useless to watch.")
       (:space (when (eq action :press) (setf *live-paused* (not *live-paused*))))
       (:up (setf *live-drive* down))
       (:down (setf *live-brake* down))
+      ;; Fine throttle.  The digits are presets in ninths and the slider
+      ;; is continuous; this is the third thing a throttle needs, which is
+      ;; to be nudged a little from wherever it already is without
+      ;; reaching for the mouse.  Held down it repeats, so a percent a
+      ;; step is a usable sweep rather than a chore.
+      (:left (when down (%nudge-throttle (- *throttle-nudge*))))
+      (:right (when down (%nudge-throttle *throttle-nudge*)))
       (:home (when (eq action :press)
                (setf *live-camera*
                      (frame-engine-camera *live-engine*
@@ -185,11 +210,42 @@ two-stroke and useless to watch.")
   (declare (ignore window x))
   (camera-dolly! *live-camera* (if (plusp y) 0.90 1.111)))
 
+(defun %cursor-in-framebuffer (x y)
+  "Cursor position in *framebuffer* pixels, which is what the HUD uses.
+
+GLFW reports the cursor in window coordinates and the HUD is laid out in
+framebuffer ones.  They are the same number on an ordinary display and
+differ by the scale factor on a HiDPI one, so a hit test written against
+the raw cursor works on the machine it was written on and misses by half
+the screen everywhere else."
+  (destructuring-bind (ww wh) (glfw:get-window-size)
+    (let ((fw (camera-width *live-camera*))
+          (fh (camera-height *live-camera*)))
+      (values (* (float x 1.0d0) (if (plusp ww) (/ fw (float ww 1.0d0)) 1.0d0))
+              (* (float y 1.0d0) (if (plusp wh) (/ fh (float wh 1.0d0)) 1.0d0))))))
+
+(defun %throttle-at (x y)
+  "The throttle the pointer selects, or NIL if it is not on the slider."
+  (when *live-camera*
+    (multiple-value-bind (px py) (%cursor-in-framebuffer x y)
+      (throttle-slider-fraction (camera-width *live-camera*)
+                                (camera-height *live-camera*)
+                                px py))))
+
 (glfw:def-mouse-button-callback live-mouse (window button action mods)
   (declare (ignore window mods))
   (let ((down (eq action :press)))
     (case button
-      (:left (setf *live-dragging* down))
+      (:left
+       ;; A press that lands on the slider takes the slider and *not* the
+       ;; camera: dragging the throttle must not also swing the view.
+       (if down
+           (destructuring-bind (cx cy) (glfw:get-cursor-position)
+             (let ((f (%throttle-at cx cy)))
+               (cond (f (setf *live-throttle-dragging* t
+                              *live-throttle* f))
+                     (t (setf *live-dragging* t)))))
+           (setf *live-dragging* nil *live-throttle-dragging* nil)))
       (:right (setf *live-panning* down))
       (t nil)))
   ;; cl-glfw3 returns a LIST here, not multiple values.  Binding it with
@@ -203,7 +259,18 @@ two-stroke and useless to watch.")
   (let ((dx (- (float x 1.0d0) *live-last-x*))
         (dy (- (float y 1.0d0) *live-last-y*)))
     (setf *live-last-x* (float x 1.0d0) *live-last-y* (float y 1.0d0))
-    (cond (*live-dragging*
+    (cond (*live-throttle-dragging*
+           ;; Along the track, not merely on it — the fraction comes from
+           ;; the pointer's x whether or not it is still inside the box.
+           (multiple-value-bind (px py) (%cursor-in-framebuffer x y)
+             (declare (ignore py))
+             (multiple-value-bind (sx sy sw sh)
+                 (throttle-slider-rect (camera-width *live-camera*)
+                                       (camera-height *live-camera*))
+               (declare (ignore sy sh))
+               (setf *live-throttle*
+                     (max 0.0d0 (min 1.0d0 (/ (- px sx) (float sw 1.0d0))))))))
+          (*live-dragging*
            (camera-orbit! *live-camera* (* -0.008 dx) (* 0.008 dy)))
           (*live-panning*
            (camera-pan! *live-camera*
@@ -211,7 +278,7 @@ two-stroke and useless to watch.")
                         (/ dy (float (camera-height *live-camera*) 1.0d0)))))))
 
 (defun live-title (e s fps)
-  (format nil "cl-piston — ~,0f rpm · throttle ~,0f% · ~,2f bar IMEP · ~,3fx~@[ · paused~]"
+  (format nil "cl-piston — ~,0f rpm · throttle ~,1f% · ~,2f bar IMEP · ~,3fx~@[ · paused~]"
           (state-rpm s) (* 100 *live-throttle*)
           (/ (state-imep e s) 1d5) *live-speed* *live-paused*))
 
@@ -401,6 +468,7 @@ program."
                                        :drive *live-drive*
                                        :brake *live-brake*
                                        :throttle *live-throttle*
+                                       :throttle-grabbed *live-throttle-dragging*
                                        :ignition *live-ignition*
                                        :load-name *live-fan*
                                        :quality *simulation-quality*
