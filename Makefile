@@ -184,6 +184,24 @@ live:
 	  --eval "(pist:live-demo)" \
 	  --quit'
 
+## gif — the README's teaser: one revolution of a running engine in slow
+## motion, from the model like every other picture here.  Sampled at equal
+## crank angles rather than equal times, so the power stroke does not
+## linger; see RENDER-ANIMATION.
+##
+## OptimizeTransparency leaves unchanged pixels alone between frames, which
+## on a static camera is most of them.  256 colours rather than fewer
+## because the background is a dark gradient and it is the first thing to
+## band.
+gif:
+	$(GPU) $(SBCL) --non-interactive \
+	  --eval '(ql:quickload :cl-piston/render :silent t)' \
+	  --eval '(pist:render-animation)'
+	$(IM) sh -c 'convert -delay 6 -loop 0 out/animation/frame-*.png \
+	  -layers OptimizeTransparency -colors 256 docs/images/00-running.gif'
+	@rm -f out/animation/frame-*.png
+	@ls -l docs/images/00-running.gif
+
 ## gallery — regenerate the documentation's images from the model.  Every
 ## picture in the docs comes from here rather than from a screenshot, so
 ## it cannot drift away from what the engine actually is.

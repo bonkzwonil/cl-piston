@@ -713,8 +713,7 @@ building the renderer before the thermodynamics."
                                   (lambda (s sdt)
                                     (exhaust-flux-accumulate flux engine s sdt
                                                              :throttle 0.55d0)))
-                     (fluid-inject-flux f flux dt :engine engine)
-                     (fluid-step f dt)))
+                     (fluid-advance f flux dt :engine engine :state st)))
                  (with-offscreen (o width height)
                    (let ((cam (frame-plume-camera engine :width width
                                                          :height height
@@ -796,3 +795,122 @@ DRAW-ENGINE the window calls, into an FBO instead of framebuffer 0."
                 (/ (* theta 180) pi)
                 (if section ", sectioned" ""))
         out))))
+
+;;; --------------------------------------------------------------------
+;;; The animation
+;;; --------------------------------------------------------------------
+;;;
+;;; A running engine, in slow motion, as a loop — the one picture in the
+;;; documentation that shows the thing this project is actually about,
+;;; which is that all of it moves together.  A still frame can show the
+;;; piston somewhere and the plume somewhere; only a moving one shows that
+;;; the puff leaves *because* the port opened.
+;;;
+;;; Sampled at equal crank angles over exactly one revolution rather than
+;;; at equal times, and for two reasons.  A two-stroke's cycle *is* one
+;;; revolution, so a turn of the crank is the whole story; and the engine
+;;; speeds up and slows down within a cycle (§3.9), so equal time steps
+;;; would linger through the power stroke and hurry the compression, which
+;;; is exactly backwards from what anyone wants to look at.
+
+(defparameter *animation-frames* 48
+  "Frames in one revolution.  Forty-eight is 7.5 degrees a frame, which
+is fine enough that the crank does not jump and few enough that the file
+stays small.")
+
+(defun render-animation (&key (engine *engine*) (width 480) (height 380)
+                              (directory #p"out/animation/")
+                              (rpm 3000) (throttle 0.50d0)
+                              ;; A quadratic load, as §3.9's note says
+                              ;; almost everything an engine drives is.
+                              ;; Without one it simply revs until friction
+                              ;; stops it — the first cut of this ran at
+                              ;; 8900 rpm, where a revolution is 6.7 ms and
+                              ;; the exhaust is a continuous jet rather
+                              ;; than the puffs the animation exists to
+                              ;; show.
+                              ;; 2.5e-5 against half throttle settles at
+                              ;; about 3150 rpm and 4.4 bar IMEP — inside
+                              ;; §3.12's band, so what the teaser shows is
+                              ;; an engine running properly rather than one
+                              ;; posed to look good.  A revolution is then
+                              ;; 19 ms, which is slow enough that the
+                              ;; exhaust leaves in separate puffs.
+                              (fan 2.5d-5)
+                              (frames *animation-frames*)
+                              (settle 1.2d0)
+                              (reach 0.26d0))
+  "Render one revolution of a running engine as numbered PNG frames.
+
+No HUD and no readouts: this is a teaser, and the point of it is the
+machine.  SETTLE is how long the engine and the air run before the first
+frame is kept, because a plume has to exist before it can be filmed."
+  (ensure-directories-exist directory)
+  (with-headless-gl (c :width width :height height)
+    c
+    (unless (getf (gl-info) :version)
+      (error "GL reports no version string — the libGL trap (§5.8)."))
+    (let ((sc (make-engine-scene engine))
+          (cf (make-charge-field engine))
+          (fl (make-fluid :engine engine))
+          (flux (make-exhaust-flux))
+          (st (make-state :engine engine :rpm rpm))
+          (dt (/ 1.0d0 240)))
+      (unwind-protect
+           (progn
+             (fluid-voxelise-engine fl :engine engine)
+             (charge-seed cf engine st)
+             ;; Let it run: the charge field has to fill and the plume has
+             ;; to reach the far end of the domain, or the first frames
+             ;; show an engine that has just been switched on.
+             (loop repeat (round (/ settle dt))
+                   do (run-engine! engine st dt
+                                   :controls (list :throttle throttle
+                                                   :fan fan)
+                                   :on-step
+                                   (lambda (s sdt)
+                                     (exhaust-flux-accumulate flux engine s sdt
+                                                              :throttle throttle)))
+                      (charge-step cf engine st dt :throttle throttle)
+                      (fluid-advance fl flux dt :engine engine :state st))
+             (with-offscreen (o width height)
+               (let ((cam (frame-plume-camera engine :width width :height height
+                                                     :azimuth 0.62
+                                                     :elevation 0.19
+                                                     :reach reach))
+                     (step (/ (* 2.0d0 pi) frames)))
+                 (dotimes (i frames)
+                   ;; Walk to this frame's crank angle.  The engine picks
+                   ;; its own sub-steps, so this only has to stop close
+                   ;; enough that the picture does not stutter.
+                   (let ((target (* i step)))
+                     (loop repeat 4000
+                           until (let ((d (- (engine-state-theta st) target)))
+                                   (< (abs (atan (sin d) (cos d))) (* 0.4d0 step)))
+                           do (run-engine! engine st (/ dt 8)
+                                           :controls (list :throttle throttle
+                                                           :fan fan)
+                                           :on-step
+                                           (lambda (s sdt)
+                                             (exhaust-flux-accumulate
+                                              flux engine s sdt
+                                              :throttle throttle)))
+                              (charge-step cf engine st (/ dt 8) :throttle throttle)
+                              (fluid-advance fl flux (/ dt 8)
+                                             :engine engine :state st)))
+                   (bind-offscreen o)
+                   (gl:clear-color 0.03 0.033 0.04 1.0)
+                   (gl:clear :color-buffer :depth-buffer)
+                   (draw-engine sc engine (engine-state-theta st) cam
+                                :section 0.0d0 :charge cf :state st
+                                :plume fl :throttle throttle)
+                   (resolve-offscreen o)
+                   (capture-offscreen
+                    o (merge-pathnames (format nil "frame-~3,'0d.png" i)
+                                       directory)))))
+             (format t "~&~a  ~d frames, one revolution at ~,0f rpm~%"
+                     (namestring directory) frames
+                     (omega->rpm (engine-state-omega st))))
+        (destroy-fluid fl)
+        (destroy-scene sc))))
+  (values))

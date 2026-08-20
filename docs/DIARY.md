@@ -1432,3 +1432,91 @@ the cursor in window coordinates and the HUD is laid out in framebuffer
 pixels. On an ordinary display those are the same number, so a hit test
 written against the raw cursor works perfectly on the machine it was written
 on and misses by the scale factor on every HiDPI screen.
+
+### The column that was pinned to the head
+
+Reported from the window: the gas not expanding as the piston descends,
+staying in the bounds it had when it was compressed. On screen, a slab of
+hot charge hanging under the head with clear air beneath it.
+
+The charge field does follow the piston, and the follow term was written
+correctly — the gas is carried down at the crown's speed scaled by the
+distance from the head, which is what a column pinned at one end and dragged
+at the other does. It was written as a *velocity*, and that is where it fell
+apart. The advection limits its trace-back to one cell per call, deliberately,
+so that the scavenge loop does not turn to mush; and the field is stepped once
+per **frame**, which at 60 Hz and 7000 rpm covers about two revolutions. The
+piston sweeps the bore twice while the gas is permitted to move one cell.
+Measured at mid-expansion the gas stopped 22.6 mm above the crown with 64% of
+the cylinder empty below it.
+
+The fix is not a smaller step, it is a different kind of operation. The gas
+between crown and head occupies a column whose length the crank sets, so each
+cell can simply ask where its gas was when the column had its previous length.
+That is exact for any step size and costs one pass. The gap fell to 0.9 mm —
+half a cell, which is as close as a cell-centred field can put it — and, more
+to the point, the answer became *identical* at one step per frame and at
+sixty-four.
+
+`LAST-CROWN` had been in the struct since M4 with the docstring "where the
+piston was last step, so the field can be told to follow it". It was written
+every step and read by nothing. The remap is what it was for; it had simply
+never been implemented, and a velocity that could not keep up had been put
+there instead.
+
+The user's own diagnosis — "too fast movements for our framerate", and
+"pausing should show a correct image and not a clipped one" — was the right
+one, and the second half is the better statement of the requirement. A picture
+that depends on the rate it was drawn at is showing something the model did
+not say, and freezing it freezes the discrepancy. So the test asserts
+step-size *independence* rather than a tolerance on the gap. A remap has that
+property by construction; a velocity fighting a limiter cannot have it at all.
+
+### Three ways to make a plume depend on the clock
+
+The plume was reported missing below about a quarter speed, and then, once it
+was there, puffing on a rhythm of its own rather than when the port opened.
+Three separate faults, and they are worth keeping together because they are
+three different ways of confusing a *rate* with an *amount*.
+
+**The decay was per frame.** `*FLUID-DISSIPATION*` was documented as "per-step
+survival". Everything else in the solver — advection, buoyancy, confinement,
+injection — scales with the step, as a rate must. Slowing the simulation down
+therefore shrank what went in without shrinking what came out. Expressed per
+second it agrees with itself again: 0.835 per second is 0.997 per frame at
+60 Hz, so nothing at 1× changed.
+
+**The smoke was injected as an amount per step.** This one was much larger,
+and it hid behind the first. The mouth cell gained `dt × rate`, and the
+advection then copied that value into however many cells downstream the flow
+reached in the same `dt` — so what the domain ended up holding scaled with the
+step. From an identical amount of exhaust, the field held **twenty-five times
+more smoke** at a sixtieth of a second than at a thousandth. There is no step
+size at which that is right.
+
+What the gas leaving a pipe actually carries is a soot *loading*: so much
+smoke per unit of gas, which does not depend on how long anyone looks at it.
+Imposed as a concentration — exactly as the temperature beside it already was
+— the amount delivered comes out of the jet's own volume flow, which is where
+it belongs, and the picture stops depending on the step. Across 1× down to
+0.05× the peak density went from a ratio of 190 to a ratio under 2.
+
+**The step was on the wrong clock.** Fixing the first two bought a plume that
+existed at every speed and pulsed on a fixed interval of simulated time. In
+slow motion that interval lands every few frames wherever the crank happens to
+be, so the exhaust appeared to leave at the wrong piston position — which is
+precisely what was reported. The air now takes steps short against a
+*revolution* rather than against a second, so a step is a fraction of the
+exhaust event rather than a smear of several.
+
+At 1× that cannot be honoured — a frame at 4000 rpm covers more than one
+revolution, and eleven fluid steps a frame is not affordable — and it costs
+nothing worth having, because at 1× a frame spans a whole exhaust event and
+there are no individual puffs on the screen to see. Slow it down to look, and
+the budget appears exactly when the detail becomes visible.
+
+The through-line, again: every one of these produced a plausible plume. A
+per-frame decay looks like a thin day, a per-step amount looks like a thick
+one, and a source on the wrong clock looks like an engine with a slightly
+erratic exhaust. None was visible as *wrong* without asking the question that
+matters, which is whether the same simulated seconds give the same picture.

@@ -445,7 +445,7 @@ uniform vec3  u_mouth;       // outlet centre, metres
 uniform vec3  u_axis;        // outlet normal, unit
 uniform float u_radius;      // outlet radius, metres
 uniform float u_speed;       // jet speed, m/s
-uniform float u_dens_rate;   // density added per second
+uniform float u_smoke;       // soot loading of the leaving gas
 uniform float u_temp_gas;    // gas temperature, K
 
 // A disc at the mouth, not a sphere: the gas is entering through an
@@ -480,6 +480,14 @@ void main() {
     ivec3 p = ivec3(gl_GlobalInvocationID);
     if (outside(p)) return;
 
+    // Is the port passing anything at all this step?  Mass *or* motion:
+    // gas can be delivered without a jet behind it, which is exactly the
+    // case a buoyancy test constructs, and gating on speed alone would
+    // then refuse to give that gas its temperature.  See the velocity
+    // blend below for why a shut port must not be treated as a source of
+    // zero.
+    float drive = (u_speed > 1e-4 || u_smoke > 0.0) ? 1.0 : 0.0;
+
     vec3  v = texture(u_vel,  uvw(vec3(p))).xyz;
     float d = texture(u_dens, uvw(vec3(p))).r;
     float t = texture(u_temp, uvw(vec3(p))).r;
@@ -489,12 +497,47 @@ void main() {
         // on its own face, so each is tested where it actually is.
         vec3 centre = u_origin + (vec3(p) + 0.5) * u_h;
         float wc = mouth_weight(centre);
-        d += u_dt * u_dens_rate * wc;
-        t = mix(t, u_temp_gas, wc);
+        // A concentration, imposed, exactly as the temperature below is
+        // -- not an amount added per second.
+        //
+        // As a rate this cell gained dt x rate and the advection then
+        // copied that value into however many cells downstream the flow
+        // reached in the same dt, so what the domain ended up holding
+        // scaled with the step: 25x more smoke at a sixtieth of a second
+        // than at a thousandth, from the same exhaust.  There is no step
+        // size at which that is right, and it made the plume depend on
+        // the time compression and on the frame rate.
+        //
+        // What the gas leaving the pipe actually has is a soot loading --
+        // so much smoke per unit of gas -- and that does not depend on
+        // how long anybody looks at it.  Setting it and letting the flow
+        // carry it makes the amount delivered come out of the jet's own
+        // volume flow, which is where it belongs, and makes the picture
+        // the same at every step size.
+        d = mix(d, u_smoke, wc * drive);
+        // A shut port carries no gas and therefore no temperature either.
+        t = mix(t, u_temp_gas, wc * drive);
         for (int c = 0; c < 3; ++c) {
             vec3 at = u_origin + (face_of(p, c) + 0.5) * u_h;
             float w = mouth_weight(at);
-            v[c] = mix(v[c], u_axis[c] * u_speed, w);
+            // DRIVE, and it matters more than it looks.  The velocity here
+            // is a Dirichlet condition, not a force: it *sets* what the
+            // source cells are doing.  U_SPEED is the frame's average jet
+            // velocity, so a frame in which the port never opened hands
+            // this kernel a zero -- and blending towards zero does not
+            // mean leave it alone, it means brake to a standstill, on
+            // cells that sit in open air downstream of the mouth and are
+            // nobody's business but the fluid's.
+            //
+            // At a frame per revolution the port is open during part of
+            // every frame, the average is never zero, and nothing shows.
+            // Slow the simulation down and a frame is a fraction of a
+            // revolution, so most frames find the port shut: the jet is
+            // stalled far more often than it is driven, the smoke never
+            // gets away from the mouth, and what lingers there is absorbed
+            // into the castings beside it.  The plume then appears to
+            // exist only at 1x, which is exactly how it was reported.
+            v[c] = mix(v[c], u_axis[c] * u_speed, w * drive);
         }
     }
     imageStore(dst_vel,  p, vec4(v, 0.0));

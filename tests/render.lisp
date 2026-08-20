@@ -935,11 +935,11 @@ scale for every frame after the first."
        (pist:destroy-fluid ,var))))
 
 (defun %inject-jet (f &key (dt (/ 1.0d0 120)) (speed 25.0d0)
-                           (temperature 900.0d0) (density-rate 40.0d0))
+                           (temperature 900.0d0) (density 40.0d0))
   (let ((e pist:*engine*))
     (pist:fluid-inject f dt :mouth (%plume-mouth e) :axis (pist:v3 1 0 0)
                             :radius (* 0.5d0 (pist:engine-exhaust-stub-bore e))
-                            :speed speed :density-rate density-rate
+                            :speed speed :density density
                             :temperature temperature)))
 
 (defun %density-centroid (f)
@@ -1284,7 +1284,11 @@ hazes."
             (pist:exhaust-jet e s :throttle 0.5d0)
           (declare (ignore speed tg))
           (is (plusp mdot) "no flow to measure")
-          (let ((expected (* pist:*plume-smoke-gain* mdot
+          ;; A concentration now, not a rate: the soot loading of the gas
+          ;; leaving, which does not depend on how fast it is leaving.  How
+          ;; much reaches the air is this times the jet that carries it,
+          ;; and the jet is the fluid's business.
+          (let ((expected (* pist:*plume-smoke-gain*
                              pist:*plume-oil-fraction*)))
             (is (< (abs (- smoke expected)) (* 1.0d-9 (max 1.0d0 expected)))
                 "fully burned exhaust smoked ~,6f, the oil floor is ~,6f"
@@ -1309,6 +1313,187 @@ hazes."
       (pist:fluid-inject-exhaust f e s dt :throttle throttle)
       (pist:fluid-step f dt))
     s))
+
+(defun %charge-gap (f e theta)
+  "How far the lowest gas in the cylinder sits above the piston crown,
+metres, and how tall the cylinder is at this angle."
+  (let* ((nx (pist:charge-field-nx f)) (ny (pist:charge-field-ny f))
+         (fr (pist:charge-field-fresh f)) (bu (pist:charge-field-burned f))
+         (crown (- (pist:crown-tdc-height e) (pist:piston-descent e theta)))
+         (top (pist:chamber-height e))
+         (lo nil))
+    (pist:update-charge-regions f e theta)
+    (dotimes (j ny)
+      (dotimes (i nx)
+        (when (= (pist:cell-region f i j) pist:+region-cylinder+)
+          (let ((m (+ (aref fr (+ i (* j nx))) (aref bu (+ i (* j nx))))))
+            (when (> m 1.0d-9)
+              (let ((y (pist:cf-cell-y f j)))
+                (setf lo (if lo (min lo y) y))))))))
+    (values (if lo (- lo crown) (- top crown)) (- top crown))))
+
+(defun %run-charge (&key (rpm 4000) (fps 60) (substeps 1) (throttle 0.4d0)
+                         (target 2.1d0))
+  "Run the engine for a second stepping the charge field SUBSTEPS times a
+frame, then creep to a fixed crank angle.  Returns (values gap span field
+engine theta)."
+  (let* ((e pist:*engine*)
+         (s (pist:make-state :engine e :rpm rpm))
+         (f (pist:make-charge-field e))
+         (dt (/ 1.0d0 fps)))
+    (pist:charge-seed f e s)
+    (dotimes (i fps)
+      (pist:run-engine! e s dt :controls (list :throttle throttle))
+      (dotimes (k substeps)
+        (pist:charge-step f e s (/ dt substeps) :throttle throttle)))
+    ;; Creep up on a fixed crank angle, so the comparison is between the
+    ;; same picture drawn two ways rather than between two moments.
+    (loop repeat 20000
+          until (< (abs (- (pist:engine-state-theta s) target)) 0.05d0)
+          do (pist:run-engine! e s (/ dt 40) :controls (list :throttle throttle))
+             (dotimes (k substeps)
+               (pist:charge-step f e s (/ dt 40 substeps) :throttle throttle)))
+    (multiple-value-bind (gap span) (%charge-gap f e (pist:engine-state-theta s))
+      (values gap span))))
+
+(test the-exhaust-only-leaves-while-the-port-is-open
+  "The plume's source is the port, and the port is the piston.
+
+Reported from the window as fumes leaving at the wrong piston state,
+seeming bound to nothing and puffing every fraction of a second — which
+is what a source running on the *renderer's* clock instead of the
+engine's looks like.  Two separate things had to be true for it not to.
+
+The gas has to carry a soot *loading* rather than an amount per second,
+or what the air ends up holding depends on the step size and not on the
+engine; and the air has to advance in steps short against a revolution,
+or a step spans a whole exhaust event and smears it into a continuous
+haze.  This test is the first: nothing leaves while the port is shut."
+  (let* ((e pist:*engine*)
+         (s (pist:make-state :engine e :rpm 3000)))
+    (dotimes (i 400)
+      (pist:run-engine! e s (/ 1.0d0 2000) :controls (list :throttle 0.4d0)))
+    (multiple-value-bind (opens closes) (pist:port-timing e (pist:port-of e :exhaust))
+      (let ((shut-with-smoke 0) (open-with-smoke 0) (samples 0))
+        (dotimes (k 36)
+          (let ((target (* k (/ (* 2 pi) 36))))
+            (loop repeat 4000
+                  until (< (abs (- (pist:engine-state-theta s) target)) 0.02d0)
+                  do (pist:run-engine! e s (/ 1.0d0 20000)
+                                       :controls (list :throttle 0.4d0)))
+            (let* ((theta (pist:engine-state-theta s))
+                   ;; the window is symmetric about BDC, so "open" is
+                   ;; simply between the two angles
+                   (open-p (and (>= theta opens) (<= theta closes))))
+              (multiple-value-bind (speed tg smoke) (pist:exhaust-jet e s :throttle 0.4d0)
+                (declare (ignore speed tg))
+                (incf samples)
+                (cond ((and (not open-p) (plusp smoke))
+                       (incf shut-with-smoke))
+                      ((and open-p (plusp smoke))
+                       (incf open-with-smoke)))))))
+        (is (> samples 30) "not enough of the cycle was sampled")
+        (is (zerop shut-with-smoke)
+            "smoke left the pipe at ~d crank angles where the exhaust port ~
+             is shut" shut-with-smoke)
+        (is (> open-with-smoke 3)
+            "only ~d angles inside the open window carried smoke — the ~
+             source has been switched off rather than bounded"
+            open-with-smoke)))))
+
+(test the-plume-looks-the-same-at-every-time-compression
+  "§6 at 0.15x has to be §6 at 1x, more slowly.
+
+The air was stepped by the frame interval scaled by the time
+compression, which sounds right and is not.  Semi-Lagrangian advection is
+stable at any step and accurate only while a parcel stays near its own
+neighbourhood, and a jet offers nothing of the kind: at a sixtieth of a
+second the trace runs eighty cells, so cells all over the domain sample
+the few near the mouth and copy them.  That does not blur the plume, it
+manufactures it — from an identical amount of smoke injected, the field
+held twenty-five times more at 1x than over the same two seconds of
+simulated time at 0.15x.  Reported from the window as the exhaust only
+appearing at full speed.
+
+Neither figure deserves to be called correct without a step fine enough
+to resolve the jet, which is some hundred and seventy sub-steps a frame.
+What the picture actually requires is weaker and achievable: that it not
+depend on how fast the clock is running.  So the air advances in fixed
+increments of simulated time with the remainder carried, and this test is
+that property."
+  (with-gl-or-skip (c :width 64 :height 64)
+    (flet ((peak-at (speed)
+             (let* ((e pist:*engine*)
+                    (frame (/ 1.0d0 60))
+                    (elapsed (* frame speed))
+                    (frames (round (/ 1.5d0 elapsed)))
+                    (f (pist:make-fluid :engine e :cells-x 48))
+                    (s (pist:make-state :engine e :rpm 4000))
+                    (flux (pist:make-exhaust-flux)))
+               (unwind-protect
+                    (progn
+                      (pist:fluid-voxelise-engine f :engine e)
+                      (dotimes (i frames)
+                        (pist:run-engine!
+                         e s elapsed :controls (list :throttle 0.4d0)
+                         :on-step (lambda (st sdt)
+                                    (pist:exhaust-flux-accumulate
+                                     flux e st sdt :throttle 0.4d0)))
+                        (pist:fluid-advance f flux elapsed :engine e))
+                      (let ((d (pist:fluid-read f :density)) (mx 0.0))
+                        (dotimes (k (length d)) (setf mx (max mx (aref d k))))
+                        mx))
+                 (pist:destroy-fluid f)))))
+      (let ((full (peak-at 1.0d0))
+            (slow (peak-at 0.15d0)))
+        (is (> full 1.0) "no plume at 1x — nothing was compared")
+        (is (> slow 1.0)
+            "at 0.15x the densest cell holds ~,3f against ~,3f at 1x — the ~
+             plume is gone in slow motion" slow full)
+        ;; Not identical: the engine's phase against the fluid's steps
+        ;; differs.  Within a factor of two is the claim, against the
+        ;; twenty-five it was.
+        (is (< 0.5 (/ slow full) 2.0)
+            "the plume is ~,1fx denser at 1x than at 0.15x"
+            (/ full slow))))))
+
+(test the-gas-follows-the-piston-however-it-was-stepped
+  "§5.4's charge fills the cylinder the crank actually made, and does so
+whatever step size it was walked there with.
+
+This is the property the field did not have.  The gas following the
+piston was written as a *velocity*, and the advection limits its
+trace-back to one cell per call so that the scavenge loop does not turn
+to mush — while the field is stepped once per frame, and a frame at 60 Hz
+covers about two revolutions at 7000 rpm.  The column could not keep up.
+Measured at mid-expansion it ended 22.6 mm above the crown with 64% of
+the cylinder empty beneath it: on screen, a slab of hot gas hanging under
+the head with clear air below, and worse the faster the engine ran.
+
+Step-size independence is the right thing to assert rather than a
+tolerance on the gap, because it is what makes the *paused* frame
+trustworthy.  A picture that depends on the rate it was drawn at is one
+that shows something different from what the model says, and freezing it
+freezes the discrepancy.  A remap has this property by construction; a
+velocity fighting a limiter cannot."
+  (multiple-value-bind (gap1 span) (%run-charge :substeps 1)
+    (multiple-value-bind (gap8) (%run-charge :substeps 8)
+      (multiple-value-bind (gap64) (%run-charge :substeps 64)
+        ;; The gas reaches the piston: within a cell or so, which is as
+        ;; close as a cell-centred field can put it.
+        (let ((cell (/ span 20)))
+          (is (< gap1 (* 4 cell))
+              "stepped once a frame, the gas stops ~,1f mm above the crown ~
+               with the cylinder ~,1f mm tall"
+              (* 1000 gap1) (* 1000 span)))
+        ;; And it does not matter how it got there.
+        (is (< (abs (- gap1 gap8)) 1.0d-3)
+            "one step a frame leaves a ~,2f mm gap and eight leave ~,2f mm ~
+             — the picture depends on the frame rate"
+            (* 1000 gap1) (* 1000 gap8))
+        (is (< (abs (- gap1 gap64)) 1.0d-3)
+            "one step a frame leaves a ~,2f mm gap and sixty-four leave ~
+             ~,2f mm" (* 1000 gap1) (* 1000 gap64))))))
 
 (test the-throttle-slider-reads-back-where-it-was-drawn
   "§8.2's throttle, as a control rather than a gauge.

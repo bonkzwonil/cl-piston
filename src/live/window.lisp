@@ -414,25 +414,24 @@ program."
                           (charge-step *live-charge* engine *live-state*
                                        (* dt *live-speed*)
                                        :throttle *live-throttle*))
-                        ;; §6's plume, likewise once per frame.  The
-                        ;; exhaust it is handed is this step's port flow,
-                        ;; so the puffs are the engine's and not a timer's.
+                        ;; §6's plume.  The exhaust it is handed is what
+                        ;; the substeps above collected — the frame's
+                        ;; average rather than whichever instant the frame
+                        ;; happened to end on — so the puffs are the
+                        ;; engine's and not a timer's.
                         ;;
-                        ;; The step is clamped rather than scaled by
-                        ;; *LIVE-SPEED*: at 8x the air would advance a
-                        ;; tenth of a second per frame and a semi-
-                        ;; Lagrangian trace that long walks clean out of
-                        ;; the domain.  Slow motion shows the same plume
-                        ;; more slowly, which is what slow motion is for.
+                        ;; How far it walks is FLUID-ADVANCE's business,
+                        ;; and it is given simulated seconds rather than a
+                        ;; step: the air moves in fixed increments with the
+                        ;; remainder carried, so the plume looks the same
+                        ;; at every time compression.  Scaling the step
+                        ;; with *LIVE-SPEED* instead, which is what this
+                        ;; did, made the plume all but vanish below about
+                        ;; a quarter speed.
                         (when (and *live-fluid* (not *live-paused*))
-                          (let ((fdt (min 0.02d0 (* dt (min 1.0d0 *live-speed*)))))
-                            ;; What the substeps above collected, as the
-                            ;; frame's average rather than as whichever
-                            ;; instant the frame happened to end on.
-                            (fluid-inject-flux *live-fluid*
-                                               *live-exhaust-flux* fdt
-                                               :engine engine)
-                            (fluid-step *live-fluid* fdt)))
+                          (fluid-advance *live-fluid* *live-exhaust-flux*
+                                         (* dt *live-speed*) :engine engine
+                                         :state *live-state*))
                         ;; What the simulation actually managed, against
                         ;; the wall clock it had to do it in.
                         (let ((spent (- (glfw:get-time) wall0)))

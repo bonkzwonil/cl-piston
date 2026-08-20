@@ -21,6 +21,22 @@ turns, the piston runs, the charge moves visibly from carburettor to
 crankcase to transfer ports to cylinder, burns, and leaves through the
 exhaust — some of it unburned, because that is what a two-stroke does.
 
+<p align="center">
+  <img src="docs/images/00-running.gif" width="480"
+       alt="One revolution of the running engine in slow motion: the piston
+            descends, the charge burns orange in the chamber, the exhaust port
+            uncovers and a puff of smoke leaves the pipe, fresh blue charge
+            loops up from the crankcase, and the crank carries it round again">
+</p>
+
+One revolution, slowed about a hundred and fifty times. Nothing in it is
+animated: the crank angle is integrated, the colour in the chamber is the
+burned fraction, the puff leaves when the piston uncovers the port, and the
+smoke is a fluid simulation of the air around the engine being fed by the
+port's actual mass flow. It is 48 frames sampled at equal *crank angles*
+rather than equal times, because the engine speeds up and slows down within
+a cycle and equal time steps would linger through the power stroke.
+
 It does not run because a timer says so. It runs because you spun it fast
 enough, with enough mixture, for a cycle to make more work than the next one
 costs. Drag the piston. Open the throttle. If you were too gentle it turns

@@ -175,6 +175,8 @@
    #:draw-throttle-slider
    #:state-combustion-activity #:engine-state-last-burn-mass
    #:*combustion-activity-charge*
+   #:render-animation #:*animation-frames*
+   #:fluid-advance #:*fluid-step* #:*fluid-max-steps-per-frame*
    #:fluid-inject-exhaust #:exhaust-jet #:exhaust-mouth
    #:exhaust-flux #:make-exhaust-flux #:exhaust-flux-reset
    #:exhaust-flux-accumulate #:exhaust-flux-seconds
