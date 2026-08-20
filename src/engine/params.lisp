@@ -423,6 +423,73 @@ fresh charge is asked to enter."
               :threshold-mm 15.0d0 :height-mm 14.0d0 :width-mm 20.0d0
               :azimuth-deg 180.0d0 :cd 0.70d0)))
 
+(defun scale-ports (bore-mm stroke-mm)
+  "The default port set, scaled off a stroke and a bore.
+
+Port *heights* scale with the stroke and port *widths* with the bore,
+which is how a real one scales: a window is a fraction of the
+circumference, and its timing is a fraction of the stroke.  Doing it this
+way keeps the timings — and so the delivery ratio — near constant across
+sizes, which is what lets §3.12's bands mean anything for an engine other
+than the one they were fitted to."
+  (let* ((b (float bore-mm 1.0d0))
+         (k (/ (float stroke-mm 1.0d0) 39.2d0)))
+    (list (make-port :name :exhaust :kind :crown
+                     :threshold-mm (* 23.7d0 k) :height-mm (* 12.0d0 k)
+                     :width-mm (* 0.62d0 b) :cd 0.80d0)
+          (make-port :name :transfer :kind :crown
+                     :threshold-mm (* 31.2d0 k) :height-mm (* 8.0d0 k)
+                     :width-mm (* 0.33d0 b) :count 2
+                     :azimuth-deg 108.0d0 :cd 0.72d0)
+          (make-port :name :inlet :kind :skirt
+                     :threshold-mm (* 15.0d0 k) :height-mm (* 14.0d0 k)
+                     :width-mm (* 0.50d0 b) :azimuth-deg 180.0d0 :cd 0.70d0))))
+
+(defun example-engines ()
+  "Three engines, as (label engine fan-load), for the documentation.
+
+Not part of the model — the model has one engine, `*ENGINE*`.  These
+exist because the claim that this is a *physics* program rather than a
+program about one 50 cc single is worth being able to check, and a claim
+you can run is worth more than a paragraph saying so.  Nothing here is a
+new code path: it is the same MAKE-ENGINE, called with different numbers.
+
+The load differs per engine on purpose.  It is a quadratic fan law
+(§3.9), and a strimmer does not drive a scooter's transmission; asking it
+to is how you find out that §3.11's starting loop stalls things that are
+too small for their load, which it does."
+  (list (list "25 cc"
+              (make-engine :name "25 cc single"
+                           :bore-mm 34.0d0 :stroke-mm 28.0d0 :rod-mm 62.0d0
+                           :recip-mass-g 55.0d0 :flywheel-inertia 1.6d-3
+                           :carburettor-bore-mm 10.0d0
+                           :carburettor-length-mm 34.0d0
+                           :barrel-radius-mm 27.0d0 :fin-radius-mm 37.0d0
+                           :web-radius-mm 19.0d0 :flywheel-radius-mm 40.0d0
+                           :flywheel-width-mm 16.0d0
+                           :exhaust-stub-bore-mm 16.0d0
+                           :exhaust-stub-length-mm 44.0d0
+                           :piston-compression-height-mm 12.0d0
+                           :piston-length-mm 24.0d0
+                           :ports (scale-ports 34.0d0 28.0d0))
+              8.0d-6)
+        (list "50 cc" (make-engine) 2.5d-5)
+        (list "125 cc"
+              (make-engine :name "125 cc single"
+                           :bore-mm 54.0d0 :stroke-mm 54.0d0 :rod-mm 105.0d0
+                           :recip-mass-g 210.0d0 :flywheel-inertia 1.1d-2
+                           :carburettor-bore-mm 24.0d0
+                           :carburettor-length-mm 58.0d0
+                           :barrel-radius-mm 42.0d0 :fin-radius-mm 60.0d0
+                           :web-radius-mm 35.0d0 :flywheel-radius-mm 72.0d0
+                           :flywheel-width-mm 28.0d0
+                           :exhaust-stub-bore-mm 30.0d0
+                           :exhaust-stub-length-mm 78.0d0
+                           :piston-compression-height-mm 21.0d0
+                           :piston-length-mm 46.0d0
+                           :ports (scale-ports 54.0d0 54.0d0))
+              6.0d-5)))
+
 (defvar *engine* (make-engine)
   "The engine everything works on unless told otherwise.
 

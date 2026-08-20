@@ -709,6 +709,75 @@ broken up, what leaves is whatever the cylinder is made of."
                                       :load load))
     (values s e)))
 
+(defun %settle (e fan &key (throttle 1.0d0) (seconds 8.0d0) (rpm 2500))
+  "Run E to steady state against a quadratic load.  Returns the state."
+  (let ((s (pist:make-state :engine e :rpm rpm))
+        (dt (/ 1.0d0 500)))
+    (dotimes (i (round (/ seconds dt)))
+      (pist:run-engine! e s dt :controls (list :throttle throttle :fan fan)))
+    s))
+
+(test the-same-physics-runs-a-different-engine
+  "The claim that this is a physics program and not a program about one
+particular 50 cc single.
+
+MAKE-ENGINE's arguments are a drawing, not a configuration file: change
+the bore and the stroke and scale the ports, and the same integrator, the
+same orifice equation and the same scavenging model produce an engine of
+a different size that runs.  Nothing here is a second code path.
+
+The README says so and quotes numbers, so the numbers are pinned here.
+What is asserted is the *shape* — displacement ordering, power ordering,
+and delivery ratios that stay close because the ports were scaled — and
+not the exact figures, which are free to move when the model improves."
+  (let ((results '()))
+    (dolist (row (pist:example-engines))
+      (destructuring-bind (label e fan) row
+        (let* ((s (%settle e fan))
+               (rpm (pist:omega->rpm (pist:engine-state-omega s))))
+          (is (> rpm 1500.0d0)
+              "the ~a settled at ~,0f rpm — it did not run" label rpm)
+          (push (list label
+                      (* 1d6 (pist:engine-swept-volume e))
+                      (/ (pist:state-indicated-power e s) 1000)
+                      (pist:state-delivery-ratio e s))
+                results))))
+    (let* ((r (nreverse results))
+           (cc (mapcar #'second r))
+           (kw (mapcar #'third r))
+           (dr (mapcar #'fourth r)))
+      ;; Ordered by size, and the power follows the size.
+      (is (apply #'< cc) "displacements are not increasing: ~{~,1f ~}" cc)
+      (is (apply #'< kw) "power does not follow displacement: ~{~,2f ~}" kw)
+      ;; Scaled ports mean scaled breathing: §3.12's delivery band should
+      ;; hold for all three, which is the thing that makes the bands mean
+      ;; anything beyond the engine they were fitted to.
+      (dolist (d dr)
+        (is (< 0.6d0 d 0.9d0)
+            "a scaled engine breathes outside §3.12's band: ~,2f" d))
+      (is (< (- (reduce #'max dr) (reduce #'min dr)) 0.08d0)
+          "the three delivery ratios spread further than scaling explains: ~
+           ~{~,2f ~}" dr))))
+
+(test an-engine-too-small-for-its-load-stalls
+  "§3.11's loop, applied to an engine it was not fitted to.
+
+The 25 cc runs happily against a load its own size and dies against the
+50's — not because anything tests for that, but because the fan law is
+quadratic and a small engine asked to hold a big engine's speed cannot
+make the torque.  This is the one claim in the README's engine table that
+is about failure, and it is the most interesting one, so it is pinned."
+  (destructuring-bind (label little own-load) (first (pist:example-engines))
+    (let* ((big-load (third (third (pist:example-engines))))
+           (ok (%settle little own-load))
+           (dead (%settle little big-load)))
+      (is (> (pist:omega->rpm (pist:engine-state-omega ok)) 1500.0d0)
+          "the ~a would not run even against its own load" label)
+      (is (< (pist:omega->rpm (pist:engine-state-omega dead)) 100.0d0)
+          "the ~a pulled a load ~,1fx its own and survived at ~,0f rpm"
+          label (/ big-load own-load)
+          (pist:omega->rpm (pist:engine-state-omega dead))))))
+
 (test it-fires-and-the-numbers-land-in-the-bands
   "**The milestone's acceptance test.**  §3.12's behavioural bands, at
 wide open throttle, checked headless with no picture involved.

@@ -92,6 +92,100 @@ table the animation reads; it is where the crown is relative to the port
 window, computed once from bore, stroke and port heights, and used by *both*
 the mesh builder and the flow solver.
 
+## The simulated 50
+
+There is no configuration file, no schema and no parser, because an engine
+is not a description the program reads. **It is a value the program makes.**
+[`src/engine/params.lisp`](src/engine/params.lisp) has one constructor, and
+the whole engine is its arguments — about fifty numbers, written in the units
+a drawing uses:
+
+```lisp
+(make-engine :bore-mm 40.0d0 :stroke-mm 39.2d0 :rod-mm 80.0d0
+             :trapped-cr 7.5d0 :crankcase-cr 1.40d0
+             :recip-mass-g 120.0d0 :flywheel-inertia 5.0d-3
+             :ignition-advance-deg 20.0d0 :afr 13.0d0
+             :ports (list (make-port :name :exhaust  :kind :crown
+                                     :threshold-mm 23.7d0 :height-mm 12.0d0
+                                     :width-mm 25.0d0 :cd 0.80d0)
+                          (make-port :name :transfer :kind :crown
+                                     :threshold-mm 31.2d0 :height-mm  8.0d0
+                                     :width-mm 13.0d0 :count 2
+                                     :azimuth-deg 108.0d0 :cd 0.72d0)
+                          ...))
+```
+
+`*engine*` is a variable holding one of those. Nothing is global about the
+engine except that binding, so a test, a scenario or a comparison just makes
+another and works on it — several at once if it likes.
+
+**Which means engines can be computed.** This is the part that a
+configuration file cannot do: an engine is an ordinary value produced by
+ordinary code, so you can write a loop that builds a hundred of them and runs
+each one. Sweeping the exhaust port up the barrel a millimetre at a time is
+about ten lines, and the answer comes back as data:
+
+```
+  port height   opens     against a light load     against a heavy one
+     21.0 mm    87°       5436 rpm   2.21 kW       will not pull it
+     23.0 mm    93°       5728 rpm   2.56 kW       will not pull it
+     25.0 mm    99°       5874 rpm   2.78 kW       will not pull it
+     27.0 mm   105°       5981 rpm   2.96 kW       1792 rpm   0.45 kW
+```
+
+That is a design study, not a feature — nobody added a "port sweep" mode.
+It is what falls out of the engine being an s-expression and the simulation
+being a function.
+
+*And read the last column, because the model is being honest about what it
+does not have yet.* Raising the exhaust port loses power **everywhere** here
+and eventually will not idle at all. On a real two-stroke it would move the
+power band *up*: less at the bottom, more at the top. It does not do that
+here because the gain comes from a tuned expansion chamber returning a
+pressure wave to stuff the charge back in — the quasi-1D pipe of
+[§7.2](docs/concept.md#72-the-pipe-is-the-instrument--and-m9-pays-for-it-twice),
+which is M9 and is not built. The half of the effect whose mechanism exists
+is reproduced; the half whose mechanism does not, is not.
+
+### The same physics, a different engine
+
+Change the bore, the stroke and the masses, scale the ports off them, and
+nothing else changes — the same integrator, the same orifice equation, the
+same scavenging model:
+
+<p align="center">
+  <img src="docs/images/70-family-25-cc.jpg" width="220" alt="A 25 cc engine in section">
+  <img src="docs/images/70-family-50-cc.jpg" width="220" alt="The 50 cc engine in section">
+  <img src="docs/images/70-family-125-cc.jpg" width="220" alt="A 125 cc engine in section">
+</p>
+
+One camera for all three, so the difference on the page is the difference in
+the engines. The meshes are built from the block the physics reads, so this
+picture cannot show a size the simulation is not running.
+
+| | displacement | settles at | IMEP | power | delivery ratio |
+|---|---|---|---|---|---|
+| 25 cc | 25.4 cc | 3373 rpm | 4.29 bar | 0.61 kW | 0.71 |
+| 50 cc | 49.3 cc | 3182 rpm | 4.51 bar | 1.18 kW | 0.71 |
+| 125 cc | 123.7 cc | 3903 rpm | 5.69 bar | 4.58 kW | 0.72 |
+
+Each pulls a load of its own size. Ask the 25 to pull the 50's and it fires
+five times, misfires six, and dies — which nothing in the code tests for. The
+fan law is quadratic, a small engine cannot make the torque to hold a big
+engine's speed, and
+[§3.11](docs/concept.md#311-starting-idling-stalling--the-loop-the-whole-thing-hangs-on)'s
+starting loop does the rest. Those figures are pinned by tests, so the table
+cannot quietly go stale.
+
+**Where the openness stops**, since it is better to say than to imply: every
+*dimension* is yours, but the port *topology* is not. The flow solver reads
+three named ports — `:exhaust`, `:transfer`, `:inlet` — and `:count` repeats a
+window, so a five-port cylinder is four transfers and works. A fourth *kind*
+of port would be drawn by the mesh and ignored by the physics. Reed and rotary
+valves are the same boundary seen from the other side, and
+[§3.3](docs/concept.md#33-port-timing-is-not-a-schedule-it-is-an-area) says why
+they are the only way a piston-ported engine gets asymmetric induction.
+
 ## Why Common Lisp
 
 Because a simulation is arithmetic, and Common Lisp is the language where

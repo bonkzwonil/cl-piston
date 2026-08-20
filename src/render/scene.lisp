@@ -818,6 +818,38 @@ DRAW-ENGINE the window calls, into an FBO instead of framebuffer 0."
 is fine enough that the crank does not jump and few enough that the file
 stays small.")
 
+(defun render-engine-family (&key (directory *gallery-directory*)
+                                  (width 460) (height 560))
+  "The three engines of EXAMPLE-ENGINES, drawn at one scale.
+
+One camera, sized for the largest and used for all of them, so that the
+difference on the page is the difference in the engines and not a
+difference in framing.  The meshes are generated from the same parameter
+block the physics reads, so this picture cannot show a size the
+simulation is not running."
+  (with-headless-gl (c :width width :height height)
+    c
+    (unless (getf (gl-info) :version)
+      (error "GL reports no version string — the libGL trap (§5.8)."))
+    (let* ((family (example-engines))
+           (biggest (second (car (last family))))
+           (cam (frame-engine-camera biggest :width width :height height
+                                             :azimuth 0.5 :elevation 0.18)))
+      (setf (camera-distance cam) (* 1.15 (camera-distance cam)))
+      (dolist (row family)
+        (destructuring-bind (label engine fan) row
+          (declare (ignore fan))
+          (let ((path (merge-pathnames
+                       (format nil "70-family-~a.png"
+                               (substitute #\- #\Space label))
+                       directory)))
+            (render-engine-png path :engine engine :theta 1.6d0
+                                    :width width :height height
+                                    :section 0.0d0 :camera cam)
+            (format t "~&~a  ~a, ~,1f cc~%" (namestring path) label
+                    (* 1d6 (engine-swept-volume engine))))))))
+  (values))
+
 (defun render-animation (&key (engine *engine*) (width 480) (height 380)
                               (directory #p"out/animation/")
                               (rpm 3000) (throttle 0.50d0)

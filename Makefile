@@ -228,7 +228,8 @@ gallery:
 	$(GPU) $(SBCL) --non-interactive \
 	  --eval '(ql:quickload :cl-piston/render :silent t)' \
 	  --eval '(pist:render-poster :width 1140 :height 1500)' \
-	  --eval '(pist:render-gallery :width 1600 :height 1200)'
+	  --eval '(pist:render-gallery :width 1600 :height 1200)' \
+	  --eval '(pist:render-engine-family)'
 	$(IM) sh -c 'for f in docs/images/*.png; do \
 	  convert "$$f" -quality $(JPEG_QUALITY) -sampling-factor 1x1 -strip \
 	          "$${f%.png}.jpg" || exit 1; done'
