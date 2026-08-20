@@ -1310,6 +1310,114 @@ hazes."
       (pist:fluid-step f dt))
     s))
 
+(test the-throttle-slider-reads-back-where-it-was-drawn
+  "§8.2's throttle, as a control rather than a gauge.
+
+The picture and the hit box come from one function on purpose, and this
+is the property that being one function is supposed to buy: point at the
+place a given throttle is drawn and you get that throttle back.  Written
+as two constants in two files it would stay looking right while
+responding an inch away, and nothing would complain."
+  (dolist (size '((1100 820) (1920 1080) (640 480) (2560 1440)))
+    (destructuring-bind (vw vh) size
+      (multiple-value-bind (x y w h) (pist:throttle-slider-rect vw vh)
+        (is (plusp w) "~dx~d: the slider has no width" vw vh)
+        ;; Wholly on screen, or it cannot be grabbed.
+        (is (and (<= 0 x) (<= (+ x w) vw) (<= 0 y) (<= (+ y h) vh))
+            "~dx~d: the slider at ~,1f,~,1f ~,1fx~,1f is off screen"
+            vw vh x y w h)
+        (dolist (f '(0.0d0 0.135d0 0.5d0 0.87d0 1.0d0))
+          (let* ((px (+ x (* f w)))
+                 (py (+ y (* 0.5 h)))
+                 (got (pist:throttle-slider-fraction vw vh px py)))
+            (is (and got (< (abs (- got f)) 0.02))
+                "~dx~d: the point drawn at ~,3f reads back as ~a"
+                vw vh f got)))
+        ;; And off it, so a click meant for the camera is not swallowed.
+        (is (null (pist:throttle-slider-fraction vw vh (- x 60.0) y))
+            "~dx~d: a point well left of the slider still hit it" vw vh)
+        (is (null (pist:throttle-slider-fraction vw vh (+ x (* 0.5 w))
+                                                 (- y 80.0)))
+            "~dx~d: a point well above the slider still hit it" vw vh)))))
+
+(test no-combustion-makes-no-smoke
+  "The rule the smoke model was breaking: a bad burn is smokier, but no
+burn at all makes no new smoke.
+
+Visible two-stroke haze is oil turned into an aerosol by being cooked.
+Raw mixture pumped through a cold engine leaves as vapour, so an engine
+that is turning over without firing emits nothing you can see, however
+much unburned charge is going out of the port.
+
+The model had one number answering two questions.  BURNED-FRACTION says
+how dirty the exhaust is, and it was also being read as whether there was
+any smoke — so an engine that had never fired scored the *maximum*, being
+as far from burned as gas can get.  Measured, motored with the spark cut
+peaked at 1087 against a running engine's 246, and pumping plain air with
+the throttle shut still managed 371: the less it burned the more it
+smoked, monotonically, all the way down to an engine that had never run."
+  (let ((e pist:*engine*))
+    (flet ((peak-smoke (&key (rpm 3000) (throttle 0.25d0) (ignition t)
+                             (seconds 0.5d0))
+             (let ((s (pist:make-state :engine e :rpm rpm))
+                   (dt (/ 1.0d0 240))
+                   (peak 0.0d0) (flow 0))
+               (dotimes (i (round (/ seconds dt)))
+                 (pist:run-engine! e s dt
+                                   :controls (list :throttle throttle
+                                                   :ignition ignition))
+                 (multiple-value-bind (speed tg smoke mdot)
+                     (pist:exhaust-jet e s :throttle throttle)
+                   (declare (ignore speed tg))
+                   (when (plusp mdot) (incf flow))
+                   (setf peak (max peak smoke))))
+               (values peak flow))))
+      ;; Turning over briskly with the spark cut: plenty of exhaust, and
+      ;; it must be clean.  The flow count is checked too, because a test
+      ;; that passes by having no exhaust at all proves nothing.
+      (multiple-value-bind (peak flow) (peak-smoke :ignition nil)
+        (is (> flow 10) "no exhaust flow at all — nothing was tested")
+        (is (zerop peak)
+            "motored with the spark cut, the exhaust still carried ~,2f ~
+             of smoke" peak))
+      ;; And with the throttle shut as well, which is pure air.
+      (multiple-value-bind (peak flow) (peak-smoke :ignition nil :throttle 0.0d0)
+        (is (> flow 5) "no exhaust flow at all — nothing was tested")
+        (is (zerop peak)
+            "pumping plain air, the exhaust carried ~,2f of smoke" peak))
+      ;; A stopped engine emits nothing because nothing is moving.
+      (is (zerop (peak-smoke :rpm 0))
+          "a stopped engine smoked")
+      ;; The other half: an engine that *is* burning must still smoke, or
+      ;; the gate above has simply turned §6.3 off.
+      (is (plusp (peak-smoke :rpm 3000 :ignition t :seconds 2.0d0))
+          "a running engine produced no smoke — the combustion gate has ~
+           shut off the plume rather than qualifying it"))))
+
+(test combustion-activity-falls-when-the-fire-goes-out
+  "The gate has to *decay*, not latch.
+
+BURN-MASS is set at the spark and holds its value until the next one, so
+reading it directly would let an engine that fired once go on claiming
+that burn for as long as it coasted.  It is latched per cycle instead,
+and a misfire explicitly clears it."
+  (let* ((e pist:*engine*)
+         (s (pist:make-state :engine e :rpm 3000))
+         (dt (/ 1.0d0 240)))
+    (dotimes (i 480)
+      (pist:run-engine! e s dt :controls (list :throttle 0.3d0)))
+    (let ((running (pist:state-combustion-activity e s)))
+      (is (> running 0.9)
+          "a running engine reports combustion activity ~,3f" running)
+      ;; Cut the spark and let it coast a couple of cycles.
+      (dotimes (i 240)
+        (pist:run-engine! e s dt :controls (list :throttle 0.3d0
+                                                 :ignition nil)))
+      (let ((cut (pist:state-combustion-activity e s)))
+        (is (zerop cut)
+            "two cycles after the spark was cut, activity is still ~,3f"
+            cut)))))
+
 (test smoke-does-not-collect-inside-the-castings
   "§6.2's obstacles are only doing their job if nothing ends up inside
 them.  A no-slip cell that still accumulates density is a leak, and on

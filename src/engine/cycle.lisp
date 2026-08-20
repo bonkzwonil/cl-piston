@@ -178,6 +178,12 @@ pressure trace starts to matter.")
   (last-work 0.0d0 :type f64)
   (last-delivered 0.0d0 :type f64)
   (last-trapped-fresh 0.0d0 :type f64)
+  ;; Fresh charge the last cycle's fire actually converted, or zero if it
+  ;; did not fire.  Latched like the rest so that it *decays* when the
+  ;; engine stops burning: BURN-MASS itself is set at the spark and holds
+  ;; its value indefinitely, so a stalled engine would go on claiming the
+  ;; last burn it ever had.
+  (last-burn-mass 0.0d0 :type f64)
   (fires 0 :type fixnum)
   (misfires 0 :type fixnum))
 
@@ -675,12 +681,17 @@ take; and if so, how long before there is appreciable heat release."
                       1.0d0))
          (rho-ref (/ (engine-ambient-pressure e)
                      (* +r-air+ (engine-ambient-temperature e)))))
-    (cond
-      ((not (%ctl controls :ignition t)) (incf (engine-state-misfires s)))
-      ((not (plusp strength)) (incf (engine-state-misfires s)))
-      ((not (mixture-lights-p e residual strength))
-       (incf (engine-state-misfires s)))
-      ((<= trapped 1.0d-9) (incf (engine-state-misfires s)))
+    ;; A misfire converts nothing, and has to say so: BURN-MASS is
+    ;; otherwise still holding whatever the last successful ignition set,
+    ;; which would let a motored engine report a burn it never had.
+    (flet ((misfire ()
+             (setf (engine-state-burn-mass s) 0.0d0)
+             (incf (engine-state-misfires s))))
+      (cond
+        ((not (%ctl controls :ignition t)) (misfire))
+        ((not (plusp strength)) (misfire))
+        ((not (mixture-lights-p e residual strength)) (misfire))
+        ((<= trapped 1.0d-9) (misfire))
       (t
        (let ((delay (ignition-delay-for e residual density strength rho-ref)))
          (setf (engine-state-burning s) t
@@ -694,7 +705,7 @@ take; and if so, how long before there is appreciable heat release."
                                      (reference-mass e)))
                ;; only the fresh charge burns; the residual is already burned
                (engine-state-burn-mass s) trapped)
-         (incf (engine-state-fires s)))))))
+         (incf (engine-state-fires s))))))))
 
 (defun %handle-events (e s controls)
   "Everything discrete, once per step, outside the derivative."
@@ -736,6 +747,7 @@ take; and if so, how long before there is appreciable heat release."
               (engine-state-last-trapped-fresh s) (engine-state-trapped-fresh s)
               (engine-state-last-work s) (state-work s)
               (engine-state-last-peak-pressure s) (engine-state-peak-pressure s)
+              (engine-state-last-burn-mass s) (engine-state-burn-mass s)
               (engine-state-peak-pressure s) 0.0d0
               (state-delivered s) 0.0d0
               (state-work s) 0.0d0))))
@@ -828,6 +840,33 @@ nil to cut the spark."
 ;;; --------------------------------------------------------------------
 ;;; What a cycle came to (§3.8, §3.12)
 ;;; --------------------------------------------------------------------
+
+(defparameter *combustion-activity-charge* 0.25d0
+  "How much of a full charge has to burn for combustion to count as fully
+established, as a fraction.
+
+A quarter rather than all of it, because the question this answers is
+whether there is a fire at all — the oil in the chamber is cooked by any
+real burn, and a weak one does not cook a quarter of it.  How *dirty* the
+result is, is a separate question with a separate term (see
+EXHAUST-JET).")
+
+(defun state-combustion-activity (e s)
+  "Whether the engine is actually burning anything, 0 to 1.
+
+Measured from the charge the last cycle's fire converted, so it falls to
+zero one cycle after the engine stops firing and rises again one cycle
+after it starts.  A latched quantity rather than an instantaneous one for
+exactly that reason: combustion is a per-cycle event, and asking whether
+one is happening *right now* gets the answer `no` through most of every
+cycle of a perfectly healthy engine."
+  (declare (type engine e) (type engine-state s))
+  (let ((full (* *combustion-activity-charge*
+                 (engine-nominal-charge e)
+                 (reference-mass e))))
+    (if (plusp full)
+        (max 0.0d0 (min 1.0d0 (/ (engine-state-last-burn-mass s) full)))
+        0.0d0)))
 
 (defun state-imep (e s)
   "Indicated mean effective pressure of the last completed cycle, Pa.

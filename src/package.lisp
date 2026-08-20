@@ -171,6 +171,10 @@
    #:fluid-max-divergence #:fluid-domain #:fluid-grid-for
    #:fluid-nx #:fluid-ny #:fluid-nz #:fluid-h #:fluid-origin
    #:draw-plume #:*plume-steps* #:*plume-opacity*
+   #:throttle-slider-rect #:throttle-slider-fraction
+   #:draw-throttle-slider
+   #:state-combustion-activity #:engine-state-last-burn-mass
+   #:*combustion-activity-charge*
    #:fluid-inject-exhaust #:exhaust-jet #:exhaust-mouth
    #:exhaust-flux #:make-exhaust-flux #:exhaust-flux-reset
    #:exhaust-flux-accumulate #:exhaust-flux-seconds

@@ -333,6 +333,19 @@ printing peak density against resolution, residual against sweep count, and
 frames-with-no-exhaust against rpm. [The diary](docs/DIARY.md) has the
 measurements.
 
+One correction the plume needed afterwards, because it is a nice example of a
+number being right everywhere you look and wrong at a limit you always visit.
+Smoke was driven by the *unburned* fraction of the exhaust — which is correct
+about how dirty a burn is, and says that an engine which has never fired,
+being as far from burned as gas can get, is the smokiest thing in the
+program. It was: motored with the spark cut it peaked at four times a running
+engine, and pumping plain air with the throttle shut still smoked. A worse
+burn being smokier and no burn making no smoke are two different claims, and
+one number was making both. Visible two-stroke haze is oil that has been
+*cooked*; raw mixture through a cold engine leaves as vapour. So the smoke is
+now gated on the charge the last cycle actually burned, and a motored engine
+emits nothing.
+
 Next: **M7**, forces and instruments — the arrows, the p–V diagram, the
 pressure and torque traces, and the port-timing wheel.
 

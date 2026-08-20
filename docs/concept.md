@@ -1142,7 +1142,7 @@ Every quantity injected into the fluid comes from the engine model of §3:
 | Mass flux | the exhaust port mass flow of §3.7, this step |
 | Jet velocity | that flow through the outlet area — choked during blowdown |
 | Temperature | the cylinder gas temperature as it leaves |
-| Smoke density | the **unburned** fraction leaving: short-circuited fresh charge (§3.8) plus the oil in the fuel |
+| Smoke density | the **unburned** fraction leaving — short-circuited fresh charge (§3.8) plus the oil in the fuel — **gated on there being a fire at all** |
 
 Four things fall out of that table for free, and they are the four things
 that make the plume worth simulating:
@@ -1159,6 +1159,24 @@ badly scavenged, wrong ignition — all of them show up in the air. **The blue
 haze of a two-stroke is the short-circuit loss, made visible from outside the
 engine.** §5.4 shows that same charge going straight out of the port inside
 the cylinder; §6 shows where it ends up. They are the same mass, tracked.
+
+*But a worse burn is not the same question as no burn.* Taken alone, "the
+unburned fraction" is monotonic in the wrong direction at its limit: an
+engine that has never fired is as far from burned as gas can get, and scores
+the maximum. It did, and by a wide margin — motored with the spark cut it
+peaked at 1087 against a running engine's 246, and pumping plain air with the
+throttle shut still managed 371.
+
+The resolution is that these are two questions and were being answered by one
+number. *How dirty* the exhaust is, is the composition — and a dirtier burn
+being smokier is correct and stays. *Whether there is any smoke at all* is a
+separate matter, and the answer is that visible two-stroke haze is oil turned
+into an aerosol by being cooked. Raw mixture pumped through a cold engine
+leaves as vapour: an engine turning over without firing emits something you
+can smell and nothing you can see. So the smoke carries a second factor,
+`STATE-COMBUSTION-ACTIVITY`, taken from the charge the last cycle's fire
+actually converted — one, saturated, for any real burn; zero for a motored or
+stalled engine, one cycle after the fire goes out.
 
 **It rises harder when it is hotter.** Exhaust gas temperature is a model
 output (§3.12 bands it at 500–700 °C), and buoyancy reads it directly, so a
@@ -1375,7 +1393,7 @@ the ignition timing, how hard you pulled and where the piston happened to be.
 
 | | |
 |---|---|
-| **Throttle** slider | inlet `C_d` multiplier — §3.7, the only place it enters |
+| **Throttle** slider | inlet `C_d` multiplier — §3.7, the only place it enters. ✅ **built early**: drag the bar along the bottom of the window, arrow keys for a percent a press, digits for the ninths |
 | **Load** slider | `τ_load` — a brake, so you can lug it and stall it |
 | **Ignition timing** slider | `θ_ign`, 0–35° BTDC |
 | **Section plane** slider | §5.3 |
@@ -1388,6 +1406,19 @@ the ignition timing, how hard you pulled and where the piston happened to be.
 | `f` `g` `p` `t` | toggle forces, gas, p–V, timing wheel |
 | `e` | the plume: full, cheap, off (§10 — it is allowed to cost nothing) |
 | `h` / `?` | the key legend, on by default |
+
+**A control's picture and its hit box come from one function.** The throttle
+slider is drawn from `THROTTLE-SLIDER-RECT` and hit-tested from the same
+call, which is the §2 rule about the drawing and the skeleton not being
+allowed to drift applied to the interface. Written as coordinates in two
+files, a slider goes on looking exactly right while responding to clicks an
+inch away, and nothing reports it.
+
+The other trap is that GLFW gives the cursor in **window** coordinates while
+the HUD is laid out in **framebuffer** pixels. They are the same number on an
+ordinary display and differ by the scale factor on a HiDPI one, so a hit test
+written against the raw cursor position works on the machine it was written
+on and misses everywhere else.
 
 Input reads **characters** rather than key positions wherever the meaning is
 the character, because GLFW reports positions on a US layout and on a QWERTZ
