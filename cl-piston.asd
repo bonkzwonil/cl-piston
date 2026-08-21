@@ -6,6 +6,33 @@
 ;;;; server.  Only cl-piston/render knows that OpenGL exists, and only
 ;;;; cl-piston/audio knows that PulseAudio does.
 
+;;; Make our own directory findable before anything below needs it.
+;;;
+;;; cl-piston/render and cl-piston/live pull in cl-piston-gl-preload with
+;;; :defsystem-depends-on, and that is resolved while *this file is being
+;;; read*, by searching ASDF's registry.  Whether this directory is in that
+;;; registry depends entirely on who is doing the reading, and there is one
+;;; important reader for whom it is not: a Quicklisp distribution's metadata
+;;; collector loads every .asd it finds inside a freshly built Quicklisp,
+;;; whose registry knows nothing about the checkout it is standing in.
+;;; There the lookup misses, falls through to ql:quickload — which only
+;;; searches distributions — and dies with
+;;;
+;;;     System "cl-piston-gl-preload" not found
+;;;
+;;; on a system that was sitting in the same directory the whole time.  The
+;;; check fails, and the project is disabled for a reason that has nothing
+;;; to do with the code.
+;;;
+;;; *LOAD-TRUENAME* is where this file actually is, so registering it costs
+;;; nothing and makes the pair work however the file is reached.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (pushnew (uiop:pathname-directory-pathname
+            (or *load-truename* *compile-file-truename*
+                *default-pathname-defaults*))
+           asdf:*central-registry*
+           :test #'equal))
+
 (defsystem "cl-piston"
   :description "A two-stroke piston engine, simulated — numeric core."
   :license "GPL-3.0-or-later"
