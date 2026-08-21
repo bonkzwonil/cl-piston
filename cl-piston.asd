@@ -15,17 +15,16 @@
   ;; and both release workflows refuse a tag that disagrees with it — so
   ;; this line is the one place it is written down.  See docs/shipping.md.
   ;;
-  ;; 0.8.1: a licence, and the one code change it needed.  GPL-3.0-or-later
-  ;; — COPYING holds the terms, and every system carries :license — which
-  ;; is what lets a Quicklisp distribution carry the program at all.  The
-  ;; libGL preload no longer dies on a dlopen it cannot complete:
-  ;; :defsystem-depends-on runs it for anything that merely *reads* the
-  ;; system definition, a distribution's metadata extractor included, and
-  ;; a half-installed driver would otherwise fail a check that never
-  ;; wanted a frame.  The engine family pictures gained the banana.
+  ;; 0.8.2: three things you could see from the outside.  The window says
+  ;; KICKSTART WITH UP-KEY until the up arrow is first pressed, because
+  ;; nothing about a dead engine suggested which key woke it.  The exhaust
+  ;; stub has a bore again — the flange was built without :cap nil, so the
+  ;; engine's one opening to the outside was a disc of solid metal.  And
+  ;; the section plane is bounded by the engine, so `,` and `.` can no
+  ;; longer walk the cut, and §5.4's gas painted on it, off into the dark.
   ;; Nothing about the simulation changed — M0-M6 and M4.1 as in 0.8.0,
   ;; and M7's instruments are still next.
-  :version "0.8.1"
+  :version "0.8.2"
   :depends-on ()                        ; the core stays dependency-free
   :serial t
   :pathname "src"
