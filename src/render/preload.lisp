@@ -90,10 +90,31 @@ paths still fail loudly, in LOAD-GL-LIBRARIES, where the failure is real."
                    On Guix run under: guix shell nvda@580 -- ...~@
                    Rendering will probably produce black frames."))
           (return-from preload-driver-gl nil))
-        (cffi:load-foreign-library
-         (namestring (merge-pathnames "libEGL.so.1" dir)))
-        (cffi:load-foreign-library
-         (namestring (merge-pathnames "libGL.so.1" dir)))
-        (setf *preloaded* dir))))
+        ;; A dlopen that fails here must not take the caller down with it.
+        ;; The form at the bottom of this file runs whenever the system is
+        ;; *loaded*, and :defsystem-depends-on means that includes being
+        ;; loaded by something that only wants to read the system
+        ;; definition — a Quicklisp distribution's metadata extractor
+        ;; pulls this file in and never asks for a frame.  Finding the
+        ;; pair and then failing to open it is what a half-installed
+        ;; driver looks like, and there an unguarded error would fail a
+        ;; check that had nothing to do with rendering.  The loud failure
+        ;; still belongs in LOAD-GL-LIBRARIES, which runs when a context
+        ;; is actually wanted; here the warning says the same thing and
+        ;; predicts the same black frames.
+        (handler-case
+            (progn
+              (cffi:load-foreign-library
+               (namestring (merge-pathnames "libEGL.so.1" dir)))
+              (cffi:load-foreign-library
+               (namestring (merge-pathnames "libGL.so.1" dir)))
+              (setf *preloaded* dir))
+          (error (e)
+            (unless quiet
+              (warn "cl-piston: found libEGL.so.1 + libGL.so.1 in ~A, but ~
+                     could not load them: ~A~@
+                     Rendering will probably produce black frames."
+                    dir e))
+            nil)))))
 
 (preload-driver-gl)

@@ -10,6 +10,7 @@
 
 (defsystem "cl-piston-gl-preload"
   :description "Load the GPU driver's libEGL/libGL before cl-opengl binds Mesa's."
+  :license "GPL-3.0-or-later"
   :depends-on ("cffi")
   :pathname "src/render"
   :components ((:file "preload")))

@@ -674,3 +674,11 @@ Each carried file says so in its header.
 ## Copyright and licence
 
 © 2026 Mathias Menzel-Nielsen.
+
+cl-piston is free software: you may use it, study it, modify it and pass it
+on under the terms of the [GNU General Public License](COPYING) as published
+by the Free Software Foundation, either version 3 of the licence, or (at your
+option) any later version.  It is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the licence for the
+details.

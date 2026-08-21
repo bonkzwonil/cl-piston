@@ -8,6 +8,7 @@
 
 (defsystem "cl-piston"
   :description "A two-stroke piston engine, simulated — numeric core."
+  :license "GPL-3.0-or-later"
   :author "Mathias Menzel-Nielsen"
   ;; The single source of truth for the version.  The build script stamps
   ;; it into the binary, both packaging scripts name their output from it,
@@ -46,6 +47,7 @@
 
 (defsystem "cl-piston/render"
   :description "Headless GL 4.5 via EGL, offscreen targets, PNG capture."
+  :license "GPL-3.0-or-later"
   ;; cl-piston-gl-preload lives in its own .asd and is pulled in here, not
   ;; in :depends-on, because it must load *before* cl-opengl — see
   ;; src/render/preload.lisp.
@@ -74,6 +76,7 @@
 
 (defsystem "cl-piston/audio"
   :description "WAV capture, and playback through PulseAudio or ALSA (§7.5)."
+  :license "GPL-3.0-or-later"
   ;; Its own system for the same reason /render is: a headless run must be
   ;; able to produce and check sound with no server anywhere, and the core
   ;; must not acquire a foreign dependency for the sake of it.
@@ -93,6 +96,7 @@
 
 (defsystem "cl-piston/live"
   :description "Interactive window: GLFW, orbit camera, the section plane (§8)."
+  :license "GPL-3.0-or-later"
   ;; The same preload as the headless path, and for the same reason: the
   ;; window's GL and the process's GL have to be one implementation (§5.8).
   :defsystem-depends-on ("cl-piston-gl-preload")
@@ -103,6 +107,7 @@
 
 (defsystem "cl-piston/app"
   :description "The shipped program: argv, usage, exit codes (see docs/shipping.md)."
+  :license "GPL-3.0-or-later"
   ;; The only system that knows a *program* exists.  Everything below it
   ;; is a library and stays one: nothing in cl-piston/live may depend on
   ;; this, or the window could no longer be opened from a REPL without
@@ -114,6 +119,7 @@
 
 (defsystem "cl-piston/app-test"
   :description "The shipped binary's command line.  Needs GLFW to load, no GPU."
+  :license "GPL-3.0-or-later"
   ;; Its own system rather than part of cl-piston/test, because
   ;; cl-piston/app reaches cl-piston/live and cl-glfw3 opens libglfw when
   ;; it is *loaded*.  The core suite must stay runnable on a machine with
@@ -129,6 +135,7 @@
 
 (defsystem "cl-piston/test"
   :description "Test suite for the cl-piston core.  No GPU, no sound card."
+  :license "GPL-3.0-or-later"
   :depends-on ("cl-piston" "fiveam")
   :serial t
   :pathname "tests"
@@ -143,6 +150,7 @@
 
 (defsystem "cl-piston/render-test"
   :description "Renderer tests.  GL tests skip when no context is available."
+  :license "GPL-3.0-or-later"
   :depends-on ("cl-piston/render" "fiveam")
   :serial t
   :pathname "tests"
@@ -153,6 +161,7 @@
 
 (defsystem "cl-piston/audio-test"
   :description "Audio tests: WAV round-trip and spectra.  No sound card."
+  :license "GPL-3.0-or-later"
   :depends-on ("cl-piston/audio" "fiveam")
   :serial t
   :pathname "tests"
