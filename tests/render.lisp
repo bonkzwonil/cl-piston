@@ -1525,6 +1525,40 @@ responding an inch away, and nothing would complain."
                                                  (- y 80.0)))
             "~dx~d: a point well above the slider still hit it" vw vh)))))
 
+(test the-kickstart-hint-is-legible-and-out-of-the-way
+  "The first-run prompt that tells a newcomer which key starts the engine.
+
+Two things can go wrong with it silently.  The font has no lowercase and
+no glyph for most punctuation, and HUD-TEXT draws an unmapped character as
+a blank rather than complaining — so a hint could lose half its letters and
+still 'work'.  And it is the only thing drawn across the middle of the
+window, so it is the only thing that can land on top of the controls."
+  ;; Every character has a glyph.  Checked against the ASCII-art table
+  ;; rather than the built index, because that is the thing a person edits.
+  (loop for ch across (string-upcase pist:*kick-hint*)
+        do (is (assoc ch pist:*font-3x5* :test #'char=)
+               "the hint wants ~s, which the font has no glyph for" ch))
+  (dolist (size '((1100 820) (1920 1080) (640 480) (2560 1440)))
+    (destructuring-bind (vw vh) size
+      (multiple-value-bind (x y w h)
+          (pist:hud-hint-rect pist:*kick-hint* vw vh)
+        (is (and (plusp w) (plusp h))
+            "~dx~d: the hint box is ~,1fx~,1f" vw vh w h)
+        (is (and (<= 0 x) (<= (+ x w) vw) (<= 0 y) (<= (+ y h) vh))
+            "~dx~d: the hint at ~,1f,~,1f ~,1fx~,1f is off screen"
+            vw vh x y w h)
+        ;; Centred, or it does not read as an announcement.
+        (is (< (abs (- (+ x (* 0.5 w)) (* 0.5 vw))) 1.0)
+            "~dx~d: the hint's centre is at ~,1f, the window's at ~,1f"
+            vw vh (+ x (* 0.5 w)) (* 0.5 vw))
+        ;; Clear of the throttle, which is a control and must stay
+        ;; clickable while the hint is up.
+        (multiple-value-bind (sx sy) (pist:throttle-slider-rect vw vh)
+          (declare (ignore sx))
+          (is (<= (+ y h) sy)
+              "~dx~d: the hint reaches ~,1f, the throttle starts at ~,1f"
+              vw vh (+ y h) sy))))))
+
 (test no-combustion-makes-no-smoke
   "The rule the smoke model was breaking: a bad burn is smokier, but no
 burn at all makes no new smoke.

@@ -192,6 +192,8 @@
    #:hud #:make-hud #:destroy-hud #:hud-reset #:hud-quad #:hud-text
    #:hud-bar #:hud-draw #:hud-panel #:hud-panel-size
    #:build-font #:*font-3x5*
+   #:hud-hint #:hud-hint-rect #:*hud-hint-color* #:*hud-hint-scale*
+   #:*kick-hint*
    #:draw-engine-hud #:engine-hud-rows #:port-readout #:*engine-keys*
    ;; app/main — the shipped program (system cl-piston/app)
    #:main #:*version* #:*program-name* #:usage #:parse-command-line
@@ -201,7 +203,7 @@
    #:print-check
    ;; live/window — the interactive view (§8), system cl-piston/live
    #:run-live #:live-demo #:*live-speed* #:*live-paused* #:*live-section*
-   #:*live-plume* #:*live-fluid*
+   #:*live-plume* #:*live-fluid* #:*live-kicked*
 
    ;; audio/wav — the PNG writer's twin (system cl-piston/audio)
    #:+sample-rate+ #:write-wav #:read-wav

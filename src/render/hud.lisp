@@ -610,13 +610,72 @@ says so."
                 (format nil "~,1f%" (* 100 f)) :scale 1.5
                 :r 0.92 :g 0.94 :b 0.97))))
 
+(defparameter *kick-hint* "KICKSTART WITH UP-KEY"
+  "The one thing a newcomer needs before anything else on screen means
+much.  It lives here beside *ENGINE-KEYS* rather than in the window, for
+the same reason that legend does: what the overlay says is part of the
+frame, and a string a test can only reach by opening a window is a string
+no test will check.")
+
+(defparameter *hud-hint-color* '(0.96 0.74 0.38)
+  "The amber a panel title uses.  The hint is the one piece of text on
+screen that is asking to be read rather than waiting to be consulted, so
+it borrows the colour the eye has already been taught to go to.")
+
+(defparameter *hud-hint-scale* 3.0f0
+  "Larger than the panels, which are at 2.0.  A hint the size of the
+telemetry is a hint that reads as more telemetry.")
+
+(defun hud-hint-rect (text vw vh &key (scale *hud-hint-scale*))
+  "Where the hint box goes, in framebuffer pixels: (values x y w h).
+
+Centred across the window and set down in the lower third, which is the
+one band that is neither panel nor bottom furniture: the two panels are
+anchored to the top corners and the exhaust bar and the throttle live in
+the last twenty pixels or so.  Its own function for the same reason
+THROTTLE-SLIDER-RECT is — so a test can say where it lands without
+needing a GL context to look."
+  (let* ((scale (float scale 1.0f0))
+         (adv (* 4.0f0 scale))
+         (pad (* 5.0f0 scale))
+         (w (+ (* 2 pad) (* adv (length text))))
+         (h (+ (* 2 pad) (* 5.0f0 scale))))
+    (values (max 0.0f0 (* 0.5f0 (- (float vw 1.0f0) w)))
+            (- (* 0.72f0 (float vh 1.0f0)) (* 0.5f0 h))
+            w h)))
+
+(defun hud-hint (h text vw vh &key (scale *hud-hint-scale*))
+  "One line over the scene, boxed so it stays legible against an engine.
+
+Drawn rather than printed to the terminal because the person who needs it
+is looking at the window.  Nothing here decides *when* it is shown: the
+window owns that, and passes the text or NIL."
+  (declare (type hud h))
+  (multiple-value-bind (x y w hh) (hud-hint-rect text vw vh :scale scale)
+    (let ((pad (* 5.0f0 (float scale 1.0f0))))
+      (apply #'hud-quad h x y w hh *hud-panel-bg*)
+      (destructuring-bind (r g b a) *hud-panel-border*
+        (hud-quad h x y w 1.0 r g b a)
+        (hud-quad h x (+ y hh -1.0) w 1.0 r g b a)
+        (hud-quad h x y 1.0 hh r g b a)
+        (hud-quad h (+ x w -1.0) y 1.0 hh r g b a))
+      (destructuring-bind (r g b) *hud-hint-color*
+        (hud-text h (+ x pad) (+ y pad) text :scale scale :r r :g g :b b)))
+    (values w hh)))
+
 (defun draw-engine-hud (h e s vw vh &key (fps 0.0) (speed 1.0) section
                                          paused drive brake (keys t)
                                          (throttle 0.0) (ignition t)
                                          (sound nil) (quality nil)
                                          (realtime nil) (load-name nil)
-                                         (throttle-grabbed nil))
-  "Both panels, plus the exhaust-opening bar along the bottom."
+                                         (throttle-grabbed nil)
+                                         (hint nil))
+  "Both panels, plus the exhaust-opening bar along the bottom.
+
+HINT is a string drawn once across the middle, or NIL for none.  It
+defaults to NIL so that the generated pictures — which come through here
+too, from RENDER-ENGINE-FAMILY and the poster — cannot pick up a
+first-run prompt aimed at somebody sitting in front of a window."
   (declare (type hud h))
   (let ((theta (engine-state-theta s)))
     (hud-reset h)
@@ -650,4 +709,7 @@ says so."
     ;; and the throttle, which is a *control* and not only a readout —
     ;; see THROTTLE-SLIDER-RECT.
     (draw-throttle-slider h vw vh throttle :grabbed throttle-grabbed)
+    ;; Last before the flush, so it sits over everything else it overlaps.
+    (when hint
+      (hud-hint h hint vw vh))
     (hud-draw h vw vh)))

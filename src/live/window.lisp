@@ -42,6 +42,16 @@ Slow motion is still the working range for *looking* (§2.6); it simply
 mutes, and the HUD says so.")
 
 (defvar *live-drive* nil)
+
+(defvar *live-kicked* nil
+  "True once the up arrow has been pressed, which retires the hint.
+
+The window opens on a dead engine, and nothing about a dead engine
+suggests which key brings it to life — the KEYS panel says so, but it
+says twenty other things at the same time and this is the one a newcomer
+needs first.  So it is also said once, large, in the middle, and then
+never again: a prompt that survives being obeyed is nagging.")
+
 (defvar *live-throttle* 0.25d0)
 
 (defparameter *throttle-nudge* 0.01d0
@@ -229,7 +239,12 @@ two-stroke and useless to watch.")
     (case key
       (:escape (when (eq action :press) (glfw:set-window-should-close)))
       (:space (when (eq action :press) (setf *live-paused* (not *live-paused*))))
-      (:up (setf *live-drive* down))
+      ;; The hint retires on the press itself rather than on the engine
+      ;; catching: what it is teaching is which key to hold, and that has
+      ;; been learned the moment the key goes down, whether or not this
+      ;; particular kick starts anything.
+      (:up (setf *live-drive* down)
+           (when down (setf *live-kicked* t)))
       (:down (setf *live-brake* down))
       ;; Fine throttle.  The digits are presets in ninths and the slider
       ;; is continuous; this is the third thing a throttle needs, which is
@@ -366,6 +381,11 @@ program."
     (format t "~&sound: ~:[no backend, running silent~;~:*~(~a~)~]~%"
             (and *live-audio* (audio-sink-backend (live-audio-sink *live-audio*))))
     (when throttle (setf *live-throttle* (float throttle 1.0d0)))
+    ;; Fresh window, fresh hint — but not if the caller asked for an
+    ;; engine that is already turning.  `--rpm 3000` opens on a running
+    ;; engine, and telling somebody how to start what is already running
+    ;; is worse than saying nothing.
+    (setf *live-kicked* (and rpm (plusp rpm)))
     (setf *live-engine* engine
           *live-state* (make-state :engine engine :rpm rpm)
           ;; Framed for the plume when the plume is on, because a frame
@@ -510,6 +530,8 @@ program."
                                        :drive *live-drive*
                                        :brake *live-brake*
                                        :throttle *live-throttle*
+                                       :hint (unless *live-kicked*
+                                               *kick-hint*)
                                        :throttle-grabbed *live-throttle-dragging*
                                        :ignition *live-ignition*
                                        :load-name *live-fan*
