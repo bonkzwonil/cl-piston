@@ -42,16 +42,16 @@
   ;; and both release workflows refuse a tag that disagrees with it — so
   ;; this line is the one place it is written down.  See docs/shipping.md.
   ;;
-  ;; 0.8.2: three things you could see from the outside.  The window says
-  ;; KICKSTART WITH UP-KEY until the up arrow is first pressed, because
-  ;; nothing about a dead engine suggested which key woke it.  The exhaust
-  ;; stub has a bore again — the flange was built without :cap nil, so the
-  ;; engine's one opening to the outside was a disc of solid metal.  And
-  ;; the section plane is bounded by the engine, so `,` and `.` can no
-  ;; longer walk the cut, and §5.4's gas painted on it, off into the dark.
-  ;; Nothing about the simulation changed — M0-M6 and M4.1 as in 0.8.0,
-  ;; and M7's instruments are still next.
-  :version "0.8.2"
+  ;; 0.8.3: one line, so a distribution can read this file at all.  The
+  ;; preload is pulled in by :defsystem-depends-on, which is resolved while
+  ;; this file is being *read*, against whatever registry the reader
+  ;; happens to have — and a Quicklisp distribution's collector reads it
+  ;; inside a fresh Quicklisp that has never heard of the checkout.  There
+  ;; it failed on a file in its own directory.  The .asd now registers
+  ;; where it is.  0.8.2's three visible fixes are unchanged, and nothing
+  ;; about the simulation moved — M0-M6 and M4.1 as in 0.8.0, and M7's
+  ;; instruments are still next.
+  :version "0.8.3"
   :depends-on ()                        ; the core stays dependency-free
   :serial t
   :pathname "src"
