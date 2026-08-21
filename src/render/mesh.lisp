@@ -642,25 +642,42 @@ stub is the first section of it."
          (y (exhaust-stub-centre e))
          (ri (* 0.5d0 (engine-exhaust-stub-bore e)))
          (ro (+ ri 0.0025d0))
+         (rf (+ ro 0.008d0))            ; the flange, wider than the wall
          (x0 (* 0.92d0 (engine-barrel-radius e)))
-         (x1 (+ x0 (engine-exhaust-stub-length e))))
-    ;; outer wall and bore, as a tube: two cylinders and two annuli
-    (mb-cylinder-x mb y 0.0d0 x0 x1 ro :segments segments :cap nil)
+         (x1 (+ x0 (engine-exhaust-stub-length e)))
+         (xf (- x1 0.006d0)))           ; where the flange begins
+    ;; A pipe with a flange at the mouth and a hole all the way through:
+    ;; wall to the shoulder, flange, and the bore running the whole length
+    ;; back the other way so its winding is inside-out with respect to the
+    ;; wall.  Nothing caps either end — the two rings below close it.
+    (mb-cylinder-x mb y 0.0d0 x0 xf ro :segments segments :cap nil)
+    (mb-cylinder-x mb y 0.0d0 xf x1 rf :segments segments :cap nil)
     (mb-cylinder-x mb y 0.0d0 x1 x0 ri :segments segments :cap nil)
-    (flet ((annulus (x nx)
+    (flet ((annulus (x nx r0 r1)
+             ;; Wound to face along NX.  The two ends of a tube are mirror
+             ;; images and one vertex order cannot serve both: used at both
+             ;; ends unchanged it turns one of them inside out, which
+             ;; MESH-VOLUME reports as a hole rather than as a wrong-way
+             ;; face, and the picture goes on looking fine.
              (let ((dt (/ (* 2.0d0 pi) segments)))
                (dotimes (k segments)
-                 (let* ((a0 (* k dt)) (a1 (* (1+ k) dt)))
+                 (let* ((a0 (* (if (plusp nx) k (1+ k)) dt))
+                        (a1 (* (if (plusp nx) (1+ k) k) dt)))
                    (mb-quad mb
-                            (mb-vertex mb x (+ y (* ri (cos a0))) (* ri (sin a0)) nx 0 0)
-                            (mb-vertex mb x (+ y (* ro (cos a0))) (* ro (sin a0)) nx 0 0)
-                            (mb-vertex mb x (+ y (* ro (cos a1))) (* ro (sin a1)) nx 0 0)
-                            (mb-vertex mb x (+ y (* ri (cos a1))) (* ri (sin a1)) nx 0 0)))))))
-      (annulus x1 1.0d0)
-      (annulus x0 -1.0d0))
-    ;; the flange M9 bolts to
-    (mb-cylinder-x mb y 0.0d0 (+ x1 -0.006d0) x1 (+ ro 0.008d0)
-                   :segments segments)
+                            (mb-vertex mb x (+ y (* r0 (cos a0))) (* r0 (sin a0)) nx 0 0)
+                            (mb-vertex mb x (+ y (* r1 (cos a0))) (* r1 (sin a0)) nx 0 0)
+                            (mb-vertex mb x (+ y (* r1 (cos a1))) (* r1 (sin a1)) nx 0 0)
+                            (mb-vertex mb x (+ y (* r0 (cos a1))) (* r0 (sin a1)) nx 0 0)))))))
+      ;; The mouth: a ring from the bore out to the rim of the flange, and
+      ;; the hole in the middle of it is the whole point.  This used to be
+      ;; a solid disc — MB-CYLINDER-X caps by default and the flange was
+      ;; built without :cap nil — so the engine's one opening to the
+      ;; outside read as a blanking plug.
+      (annulus x1 1.0d0 ri rf)
+      ;; the shoulder where the flange stands proud of the wall
+      (annulus xf -1.0d0 ro rf)
+      ;; and the ring that closes the inner end against the barrel
+      (annulus x0 -1.0d0 ri ro))
     (mb-finish mb :exhaust-stub)))
 
 (defun carburettor-centre (e)

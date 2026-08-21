@@ -89,6 +89,26 @@ window that hid that would be lying quietly.")
 (defvar *live-brake* nil)
 (defvar *live-section* t)
 (defvar *live-section-z* 0.0d0)
+
+(defun %section-limit (&optional (e *live-engine*))
+  "How far the cut may travel either side of the mechanism, metres.
+
+Derived from the engine, like the camera distance is, so a 125 gets a
+longer run than a 25 without anybody writing a second number down."
+  (if e
+      (+ (engine-barrel-radius e) (engine-flywheel-width e))
+      0.05d0))
+
+(defun %clamp-section (z)
+  "Keep the cut on the engine.
+
+`,` and `.` stepped an unbounded variable, so holding one down walked the
+plane off into space — and §5.4's gas, which is painted *on* the plane
+rather than on the engine, went with it.  What you got was a blue sheet
+hanging in the dark beside the crankcase, which reads as a bug in the
+renderer rather than as a control that has run out of engine."
+  (let ((limit (%section-limit)))
+    (max (- limit) (min limit (float z 1.0d0)))))
 (defvar *live-help* t)
 (defvar *live-dragging* nil)
 (defvar *live-throttle-dragging* nil
@@ -193,8 +213,10 @@ two-stroke and useless to watch.")
                  (when (and *live-plume* *live-fluid*)
                    (fluid-reset *live-fluid*)
                    (exhaust-flux-reset *live-exhaust-flux*)))
-      ((#\, #\;) (decf *live-section-z* 0.004d0))
-      ((#\. #\:) (incf *live-section-z* 0.004d0))
+      ((#\, #\;) (setf *live-section-z* (%clamp-section
+                                         (- *live-section-z* 0.004d0))))
+      ((#\. #\:) (setf *live-section-z* (%clamp-section
+                                         (+ *live-section-z* 0.004d0))))
       ((#\r #\R) (setf *live-state* (make-state :engine *live-engine*))
                  (when *live-charge*
                    (charge-seed *live-charge* *live-engine* *live-state*)))
